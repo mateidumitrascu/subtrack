@@ -4,6 +4,12 @@ import { config } from './config.ts'
 const noSession = { auth: { persistSession: false, autoRefreshToken: false } }
 
 /**
+ * Anonymous client using the publishable key: row level security applies as
+ * `anon` (e.g. reading the public service catalog).
+ */
+export const publicClient = createClient(config.supabaseUrl, config.supabasePublishableKey, noSession)
+
+/**
  * Client acting AS the signed-in user: row level security applies and the
  * RPCs see auth.uid(). Create one per request from the Bearer token.
  */

@@ -18,6 +18,8 @@ Every `/api/notifications` request needs the user's Supabase access token:
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/api/health` | `{ ok, services }` (no token needed) |
+| GET | `/api/catalog` (or `/api/services`) | `{ services, popularIds }` (no token needed). Optional filters: `?category=video`, `?popular=true`, `?search=netf` |
+| GET | `/api/catalog/{id}` (or `/api/services/{id}`) | a single `CatalogService` with `defaults`, `student`, `cheaper`, `annual` offers, or 404 (no token needed) |
 | GET | `/api/notifications` | `{ notifications, unreadCount }`, newest first (max 100). `?unread=true` for unread only |
 | PATCH | `/api/notifications/{id}/read` | the updated notification, or 404 |
 | PATCH | `/api/notifications/read-all` | `{ updated }` |
