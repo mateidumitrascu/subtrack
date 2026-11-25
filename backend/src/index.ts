@@ -3,6 +3,7 @@ import { config } from './config.ts'
 import { HttpError } from './lib/httpErrors.ts'
 import { catalogRouter } from './routes/catalog.ts'
 import { notificationsRouter } from './routes/notifications.ts'
+import { subscriptionsRouter } from './routes/subscriptions.ts'
 import { requireUser } from './auth.ts'
 import { publicClient } from './supabase.ts'
 import { startScheduler } from './scheduler.ts'
@@ -33,6 +34,7 @@ app.get('/api/me', requireUser, (req, res) => {
 
 app.use('/api/catalog', catalogRouter)
 app.use('/api/services', catalogRouter)
+app.use('/api/subscriptions', subscriptionsRouter)
 app.use('/api/notifications', notificationsRouter)
 
 // Any error thrown in a route ends up here (Express 5 also catches async ones).
