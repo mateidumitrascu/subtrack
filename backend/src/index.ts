@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { config } from './config.ts'
+import { HttpError } from './lib/httpErrors.ts'
 import { catalogRouter } from './routes/catalog.ts'
 import { notificationsRouter } from './routes/notifications.ts'
 import { requireUser } from './auth.ts'
@@ -36,6 +37,9 @@ app.use('/api/notifications', notificationsRouter)
 
 // Any error thrown in a route ends up here (Express 5 also catches async ones).
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof HttpError) {
+    return res.status(err.status).json({ error: err.message })
+  }
   console.error('[api]', err)
   res.status(500).json({ error: 'internal server error' })
 })
