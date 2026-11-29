@@ -11,8 +11,11 @@ import {
   CATEGORIES,
   mergeUpdateInput,
   parseCreateInput,
+  parseImportInput,
   parseOptionalNumberQuery,
   parseOptionalToday,
+  parseSnapshotInput,
+  parseSwitchPlanInput,
   parseUuid,
   STATUSES,
 } from '../lib/subscriptionValidation.ts'
@@ -46,6 +49,14 @@ async function getUserSubscription(db: SupabaseClient, id: string): Promise<Subs
   if (error) throwDbError(error)
   if (!data) throw notFound('subscription not found')
   return data as Subscription
+}
+
+function readExplicitToday(body: unknown, queryToday: unknown) {
+  const fromBody =
+    typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>).today
+      : undefined
+  return parseOptionalToday(fromBody !== undefined ? fromBody : queryToday)
 }
 
 // GET /api/subscriptions?status=active&category=video&search=net&sort=cost&order=desc&today=2026-11-25
@@ -165,6 +176,45 @@ subscriptionsRouter.post('/', async (req, res) => {
   res.status(201).json(data)
 })
 
+// DELETE /api/subscriptions  ->  { cleared: true }
+subscriptionsRouter.delete('/', async (req, res) => {
+  const { error } = await req.db!.rpc('clear_my_data')
+  if (error) throwDbError(error)
+
+  res.json({ cleared: true })
+})
+
+// POST /api/subscriptions/restore  ->  Subscription (undo for delete, cancel, pause, switch-plan)
+subscriptionsRouter.post('/restore', async (req, res) => {
+  const snapshot = parseSnapshotInput(req.body)
+  const { data, error } = await req.db!.rpc('restore_subscription', { p_snapshot: snapshot })
+  if (error) throwDbError(error)
+
+  res.json(data)
+})
+
+// POST /api/subscriptions/import  ->  201 { subscriptions, imported }
+subscriptionsRouter.post('/import', async (req, res) => {
+  const list = parseImportInput(req.body)
+  const { data, error } = await req.db!.rpc('import_subscriptions', { p_subscriptions: list })
+  if (error) throwDbError(error)
+
+  const subscriptions = (data ?? []) as Subscription[]
+  res.status(201).json({ subscriptions, imported: subscriptions.length })
+})
+
+// POST /api/subscriptions/demo  ->  { subscriptions }
+subscriptionsRouter.post('/demo', async (req, res) => {
+  const explicitToday = readExplicitToday(req.body, req.query.today)
+  const ctx = await loadBillingContext(req.db!)
+  const effectiveToday = resolveToday(explicitToday, ctx.timezone)
+
+  const { data, error } = await req.db!.rpc('seed_demo_data', { p_today: effectiveToday })
+  if (error) throwDbError(error)
+
+  res.json({ subscriptions: (data ?? []) as Subscription[] })
+})
+
 // GET /api/subscriptions/:id  ->  Subscription
 subscriptionsRouter.get('/:id', async (req, res) => {
   const id = parseUuid(req.params.id)
@@ -216,4 +266,67 @@ subscriptionsRouter.delete('/:id', async (req, res) => {
   if (error) throwDbError(error)
 
   res.json({ deleted: data })
+})
+
+// POST /api/subscriptions/:id/pause  ->  Subscription
+subscriptionsRouter.post('/:id/pause', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const explicitToday = readExplicitToday(req.body, req.query.today)
+  const ctx = await loadBillingContext(req.db!)
+
+  const { data, error } = await req.db!.rpc('pause_subscription', {
+    p_id: id,
+    p_today: resolveToday(explicitToday, ctx.timezone),
+  })
+  if (error) throwDbError(error)
+
+  res.json(data)
+})
+
+// POST /api/subscriptions/:id/resume  ->  Subscription
+subscriptionsRouter.post('/:id/resume', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const explicitToday = readExplicitToday(req.body, req.query.today)
+  const ctx = await loadBillingContext(req.db!)
+
+  const { data, error } = await req.db!.rpc('resume_subscription', {
+    p_id: id,
+    p_today: resolveToday(explicitToday, ctx.timezone),
+  })
+  if (error) throwDbError(error)
+
+  res.json(data)
+})
+
+// POST /api/subscriptions/:id/cancel  ->  Subscription
+subscriptionsRouter.post('/:id/cancel', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const explicitToday = readExplicitToday(req.body, req.query.today)
+  const ctx = await loadBillingContext(req.db!)
+
+  const { data, error } = await req.db!.rpc('cancel_subscription', {
+    p_id: id,
+    p_today: resolveToday(explicitToday, ctx.timezone),
+  })
+  if (error) throwDbError(error)
+
+  res.json(data)
+})
+
+// POST /api/subscriptions/:id/switch-plan  ->  Subscription
+subscriptionsRouter.post('/:id/switch-plan', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const { plan, price, cycle, today } = parseSwitchPlanInput(req.body)
+  const ctx = await loadBillingContext(req.db!)
+
+  const { data, error } = await req.db!.rpc('switch_plan', {
+    p_id: id,
+    p_plan: plan,
+    p_price: price,
+    p_cycle: cycle,
+    p_today: resolveToday(today, ctx.timezone),
+  })
+  if (error) throwDbError(error)
+
+  res.json(data)
 })
