@@ -1,8 +1,17 @@
 import { Router } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { totals } from '@subtrack/shared/analytics'
-import { fromISO } from '@subtrack/shared/dates'
-import { currentTerms, effectiveStatus, monthlyIn } from '@subtrack/shared/schedule'
+import { priceChanges, totals } from '@subtrack/shared/analytics'
+import { addCycle, CHARGES_PER_YEAR, daysBetween, fromISO, toISO } from '@subtrack/shared/dates'
+import { convert } from '@subtrack/shared/money'
+import {
+  chargeDates,
+  chargesBetween,
+  currentTerms,
+  effectiveStatus,
+  monthlyIn,
+  priceAt,
+  segmentAt,
+} from '@subtrack/shared/schedule'
 import type { CategoryId, Status, Subscription } from '@subtrack/shared/types'
 import { requireUser } from '../auth.ts'
 import { badRequest, notFound, throwDbError } from '../lib/httpErrors.ts'
@@ -12,8 +21,10 @@ import {
   mergeUpdateInput,
   parseCreateInput,
   parseImportInput,
+  parseIsoDate,
   parseOptionalNumberQuery,
   parseOptionalToday,
+  parsePricePointInput,
   parseSnapshotInput,
   parseSwitchPlanInput,
   parseUuid,
@@ -37,6 +48,21 @@ const normalizeText = (s: string) =>
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .toLowerCase()
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+const round4 = (n: number) => Math.round(n * 10000) / 10000
+const addCalendarDays = (d: Date, days: number) =>
+  new Date(d.getFullYear(), d.getMonth(), d.getDate() + days)
+
+function parseBoundedInt(raw: unknown, fallback: number, min: number, max: number, label: string): number {
+  if (raw === undefined || raw === '') return fallback
+  if (typeof raw !== 'string') throw badRequest(`invalid ${label}`)
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw badRequest(`${label} must be an integer between ${min} and ${max}`)
+  }
+  return n
+}
 
 async function listUserSubscriptions(db: SupabaseClient): Promise<Subscription[]> {
   const { data, error } = await db.rpc('get_subscriptions')
@@ -184,6 +210,165 @@ subscriptionsRouter.delete('/', async (req, res) => {
   res.json({ cleared: true })
 })
 
+// GET /api/subscriptions/upcoming?days=30&today=2026-12-03
+subscriptionsRouter.get('/upcoming', async (req, res) => {
+  const days = parseBoundedInt(req.query.days, 30, 1, 730, 'days')
+  const explicitToday = parseOptionalToday(req.query.today)
+
+  const [subs, ctx] = await Promise.all([
+    listUserSubscriptions(req.db!),
+    loadBillingContext(req.db!),
+  ])
+  const todayIso = resolveToday(explicitToday, ctx.timezone)
+  const todayDate = fromISO(todayIso)
+  const untilDate = addCalendarDays(todayDate, days)
+
+  const billable = subs.filter((s) => {
+    const st = effectiveStatus(s, todayDate)
+    return st === 'active' || st === 'trial'
+  })
+
+  const rawCharges = chargesBetween(billable, todayDate, untilDate, ctx.baseCurrency, ctx.rates)
+  const charges = rawCharges.map((c) => {
+    const dateIso = toISO(c.date)
+    return {
+      date: dateIso,
+      daysUntil: daysBetween(todayDate, c.date),
+      amount: round2(c.amount),
+      currency: c.sub.currency,
+      baseAmount: round2(c.base),
+      baseCurrency: ctx.baseCurrency,
+      isTrialConversion: c.sub.status === 'trial' && c.sub.trialEndsAt === dateIso,
+      subscription: {
+        id: c.sub.id,
+        name: c.sub.name,
+        serviceId: c.sub.serviceId,
+        plan: c.sub.plan,
+        category: c.sub.category,
+        status: effectiveStatus(c.sub, todayDate),
+      },
+    }
+  })
+
+  res.json({
+    charges,
+    summary: {
+      from: todayIso,
+      to: toISO(untilDate),
+      windowDays: days,
+      count: charges.length,
+      totalBase: round2(charges.reduce((sum, c) => sum + c.baseAmount, 0)),
+      baseCurrency: ctx.baseCurrency,
+    },
+  })
+})
+
+// GET /api/subscriptions/charges?from=2026-12-01&to=2026-12-31&today=2026-12-03
+subscriptionsRouter.get('/charges', async (req, res) => {
+  const fromIso = parseIsoDate(req.query.from, 'from')
+  const toIso = parseIsoDate(req.query.to, 'to')
+  if (toIso < fromIso) {
+    throw badRequest('to date must be on or after from date')
+  }
+  const fromDate = fromISO(fromIso)
+  const toDate = fromISO(toIso)
+  if (daysBetween(fromDate, toDate) > 1850) {
+    throw badRequest('charge window cannot exceed 5 years')
+  }
+
+  const explicitToday = parseOptionalToday(req.query.today)
+  const [subs, ctx] = await Promise.all([
+    listUserSubscriptions(req.db!),
+    loadBillingContext(req.db!),
+  ])
+  const todayDate = fromISO(resolveToday(explicitToday, ctx.timezone))
+
+  const rawCharges = chargesBetween(subs, fromDate, toDate, ctx.baseCurrency, ctx.rates)
+  let paidBase = 0
+  let scheduledBase = 0
+
+  const charges = rawCharges.map((c) => {
+    const paid = c.date <= todayDate
+    if (paid) paidBase += c.base
+    else scheduledBase += c.base
+    return {
+      date: toISO(c.date),
+      amount: round2(c.amount),
+      currency: c.sub.currency,
+      baseAmount: round2(c.base),
+      baseCurrency: ctx.baseCurrency,
+      state: paid ? 'paid' : 'scheduled',
+      subscription: {
+        id: c.sub.id,
+        name: c.sub.name,
+        serviceId: c.sub.serviceId,
+        plan: c.sub.plan,
+        category: c.sub.category,
+      },
+    }
+  })
+
+  res.json({
+    charges,
+    summary: {
+      from: fromIso,
+      to: toIso,
+      count: charges.length,
+      totalBase: round2(paidBase + scheduledBase),
+      paidBase: round2(paidBase),
+      scheduledBase: round2(scheduledBase),
+      baseCurrency: ctx.baseCurrency,
+    },
+  })
+})
+
+// GET /api/subscriptions/price-changes?today=2026-12-03
+subscriptionsRouter.get('/price-changes', async (req, res) => {
+  const explicitToday = parseOptionalToday(req.query.today)
+  const [subs, ctx] = await Promise.all([
+    listUserSubscriptions(req.db!),
+    loadBillingContext(req.db!),
+  ])
+  const todayDate = fromISO(resolveToday(explicitToday, ctx.timezone))
+  const yearAgo = addCycle(todayDate, 'yearly', -1)
+
+  const allChanges = priceChanges(subs, ctx.baseCurrency, ctx.rates)
+  const recentIncreases = allChanges.filter((c) => c.pct > 0 && c.date >= yearAgo)
+  const annualImpact = recentIncreases.reduce((sum, c) => sum + c.yearlyImpact, 0)
+  const avgPct =
+    recentIncreases.length > 0
+      ? recentIncreases.reduce((sum, c) => sum + c.pct, 0) / recentIncreases.length
+      : 0
+
+  res.json({
+    changes: allChanges.map((c) => ({
+      date: toISO(c.date),
+      from: c.from,
+      to: c.to,
+      delta: round2(c.to - c.from),
+      pct: round4(c.pct),
+      cycle: c.cycle,
+      currency: c.sub.currency,
+      yearlyImpact: round2(c.yearlyImpact),
+      baseCurrency: ctx.baseCurrency,
+      upcoming: c.date > todayDate,
+      subscription: {
+        id: c.sub.id,
+        name: c.sub.name,
+        serviceId: c.sub.serviceId,
+        plan: c.sub.plan,
+        category: c.sub.category,
+      },
+    })),
+    summary: {
+      recentIncreasesCount: recentIncreases.length,
+      annualImpactBase: round2(annualImpact),
+      averageIncreasePct: round4(avgPct),
+      baseCurrency: ctx.baseCurrency,
+    },
+  })
+})
+
 // POST /api/subscriptions/restore  ->  Subscription (undo for delete, cancel, pause, switch-plan)
 subscriptionsRouter.post('/restore', async (req, res) => {
   const snapshot = parseSnapshotInput(req.body)
@@ -329,4 +514,145 @@ subscriptionsRouter.post('/:id/switch-plan', async (req, res) => {
   if (error) throwDbError(error)
 
   res.json(data)
+})
+
+// GET /api/subscriptions/:id/price-history?today=2026-12-03
+subscriptionsRouter.get('/:id/price-history', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const explicitToday = parseOptionalToday(req.query.today)
+  const [sub, ctx] = await Promise.all([
+    getUserSubscription(req.db!, id),
+    loadBillingContext(req.db!),
+  ])
+  const todayDate = fromISO(resolveToday(explicitToday, ctx.timezone))
+  const terms = currentTerms(sub, todayDate)
+
+  const changes = []
+  for (let i = 1; i < sub.priceHistory.length; i++) {
+    const prev = sub.priceHistory[i - 1]
+    const cur = sub.priceHistory[i]
+    if (cur.amount === prev.amount || prev.amount <= 0) continue
+
+    const dateObj = fromISO(cur.date)
+    const cycle = segmentAt(sub, dateObj).cycle
+    const delta = cur.amount - prev.amount
+    changes.push({
+      date: cur.date,
+      from: prev.amount,
+      to: cur.amount,
+      delta: round2(delta),
+      pct: round4(delta / prev.amount),
+      cycle,
+      yearlyImpact: round2(
+        convert(delta * CHARGES_PER_YEAR[cycle], sub.currency, ctx.baseCurrency, ctx.rates),
+      ),
+      baseCurrency: ctx.baseCurrency,
+      isPlanChange: cur.kind === 'plan',
+      upcoming: dateObj > todayDate,
+    })
+  }
+
+  res.json({
+    subscriptionId: sub.id,
+    name: sub.name,
+    currency: sub.currency,
+    initialPrice: sub.priceHistory[0]?.amount ?? terms.price,
+    currentPrice: terms.price,
+    points: sub.priceHistory,
+    changes,
+  })
+})
+
+// POST /api/subscriptions/:id/price-history  ->  Subscription
+// Records an effective-dated price point (including scheduled future price hikes).
+subscriptionsRouter.post('/:id/price-history', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const [, ctx] = await Promise.all([
+    getUserSubscription(req.db!, id),
+    loadBillingContext(req.db!),
+  ])
+  const defaultDate = resolveToday(undefined, ctx.timezone)
+  const { amount, effectiveDate, isPlanChange } = parsePricePointInput(req.body, defaultDate)
+
+  // Upsert first so the subscription never transiently drops to zero price points.
+  const upsertRes = await req.db!.from('price_points').upsert(
+    {
+      subscription_id: id,
+      effective_date: effectiveDate,
+      amount,
+      is_plan_change: isPlanChange,
+    },
+    { onConflict: 'subscription_id,effective_date' },
+  )
+  if (upsertRes.error) throwDbError(upsertRes.error)
+
+  const cleanupRes = await req.db!
+    .from('price_points')
+    .delete()
+    .eq('subscription_id', id)
+    .gt('effective_date', effectiveDate)
+  if (cleanupRes.error) throwDbError(cleanupRes.error)
+
+  const updated = await getUserSubscription(req.db!, id)
+  res.status(201).json(updated)
+})
+
+// GET /api/subscriptions/:id/payments?today=2026-12-03&upcomingLimit=6&pastLimit=12
+subscriptionsRouter.get('/:id/payments', async (req, res) => {
+  const id = parseUuid(req.params.id)
+  const explicitToday = parseOptionalToday(req.query.today)
+  const upcomingLimit = parseBoundedInt(req.query.upcomingLimit, 6, 1, 50, 'upcomingLimit')
+  const pastLimit = parseBoundedInt(req.query.pastLimit, 12, 1, 100, 'pastLimit')
+
+  const [sub, ctx] = await Promise.all([
+    getUserSubscription(req.db!, id),
+    loadBillingContext(req.db!),
+  ])
+  const todayDate = fromISO(resolveToday(explicitToday, ctx.timezone))
+  const status = effectiveStatus(sub, todayDate)
+  const terms = currentTerms(sub, todayDate)
+  const monthlyBase =
+    status === 'active' || status === 'trial'
+      ? monthlyIn(terms.price, terms.cycle, sub.currency, ctx.baseCurrency, ctx.rates)
+      : 0
+
+  const yesterday = addCalendarDays(todayDate, -1)
+  const pastDates = chargeDates(sub, addCycle(todayDate, 'yearly', -10), yesterday)
+  const futureDates =
+    status === 'cancelled' || status === 'paused'
+      ? []
+      : chargeDates(sub, todayDate, addCycle(todayDate, 'yearly', 2))
+
+  const toPayment = (d: Date) => {
+    const amount = round2(priceAt(sub, d))
+    return {
+      date: toISO(d),
+      amount,
+      currency: sub.currency,
+      baseAmount: round2(convert(amount, sub.currency, ctx.baseCurrency, ctx.rates)),
+      baseCurrency: ctx.baseCurrency,
+    }
+  }
+
+  let totalPaid = 0
+  let totalPaidBase = 0
+  for (const d of pastDates) {
+    const amt = priceAt(sub, d)
+    totalPaid += amt
+    totalPaidBase += convert(amt, sub.currency, ctx.baseCurrency, ctx.rates)
+  }
+
+  res.json({
+    subscriptionId: sub.id,
+    status,
+    currency: sub.currency,
+    baseCurrency: ctx.baseCurrency,
+    monthlyEquivalentBase: round2(monthlyBase),
+    yearlyEquivalentBase: round2(monthlyBase * 12),
+    totalPaid: round2(totalPaid),
+    totalPaidBase: round2(totalPaidBase),
+    pastCount: pastDates.length,
+    upcoming: futureDates.slice(0, upcomingLimit).map(toPayment),
+    past: pastDates.slice(-pastLimit).reverse().map(toPayment),
+  })
 })
