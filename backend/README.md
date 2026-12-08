@@ -12,7 +12,7 @@ npm run dev:backend           # http://localhost:3000, restarts on save
 
 ## API
 
-Every `/api/notifications` request needs the user's Supabase access token:
+Every `/api/subscriptions` and `/api/notifications` request needs the user's Supabase access token:
 `Authorization: Bearer <session.access_token>`.
 
 | Method | Path | Returns |
@@ -20,6 +20,25 @@ Every `/api/notifications` request needs the user's Supabase access token:
 | GET | `/api/health` | `{ ok, services }` (no token needed) |
 | GET | `/api/catalog` (or `/api/services`) | `{ services, popularIds }` (no token needed). Optional filters: `?category=video`, `?popular=true`, `?search=netf` |
 | GET | `/api/catalog/{id}` (or `/api/services/{id}`) | a single `CatalogService` with `defaults`, `student`, `cheaper`, `annual` offers, or 404 (no token needed) |
+| GET | `/api/subscriptions` | `{ subscriptions, totals, baseCurrency }`. Optional filters: `?status=active\|trial\|paused\|cancelled`, `?category=video`, `?serviceId=netflix`, `?search=net`, `?minMonthly=10`, `?maxMonthly=100`, `?sort=next\|cost\|name`, `?order=asc\|desc`, `?today=yyyy-MM-dd` |
+| POST | `/api/subscriptions` | `201` created `Subscription` from `SubscriptionInput` (`{ name, price, currency, cycle, nextDate, serviceId?, plan?, isTrial?, category?, paymentMethod?, reminderDays?, usage?, notes?, today? }`) |
+| GET | `/api/subscriptions/{id}` | a single `Subscription`, or 404 |
+| PATCH | `/api/subscriptions/{id}` | updated `Subscription` (supports both full `SubscriptionInput` and partial JSON patches; `PUT` also supported for full replacement) |
+| DELETE | `/api/subscriptions/{id}` | `{ deleted: Subscription }` snapshot for Undo, or 404 |
+| POST | `/api/subscriptions/{id}/pause` | paused `Subscription` (409 if already paused or cancelled) |
+| POST | `/api/subscriptions/{id}/resume` | resumed `Subscription` (409 if not paused) |
+| POST | `/api/subscriptions/{id}/cancel` | cancelled `Subscription` |
+| POST | `/api/subscriptions/{id}/switch-plan` | updated `Subscription` applying `{ plan?, price, cycle, today? }` from the next charge (`kind: "plan"`) |
+| GET | `/api/subscriptions/{id}/price-history` | `{ subscriptionId, name, currency, initialPrice, currentPrice, points, changes }` |
+| POST | `/api/subscriptions/{id}/price-history` | `201` updated `Subscription` after recording `{ amount, effectiveDate, isPlanChange? }` |
+| GET | `/api/subscriptions/{id}/payments` | `{ upcoming, past, totalPaid, totalPaidBase, monthlyEquivalentBase, yearlyEquivalentBase }` |
+| GET | `/api/subscriptions/upcoming` | `{ charges, summary }` for upcoming renewals in `?days=30` (`1..730`) |
+| GET | `/api/subscriptions/charges` | `{ charges, summary }` for all charges between `?from=yyyy-MM-dd&to=yyyy-MM-dd` (`paid` vs `scheduled`) |
+| GET | `/api/subscriptions/price-changes` | `{ changes, summary }` across all provider price changes |
+| POST | `/api/subscriptions/restore` | restored `Subscription` from an Undo snapshot |
+| POST | `/api/subscriptions/import` | `201` `{ subscriptions, imported }` from an exported JSON array or `{ subscriptions }` object |
+| POST | `/api/subscriptions/demo` | `{ subscriptions }` seeded relative to `today` |
+| DELETE | `/api/subscriptions` | `{ cleared: true }` |
 | GET | `/api/notifications` | `{ notifications, unreadCount }`, newest first (max 100). `?unread=true` for unread only |
 | PATCH | `/api/notifications/{id}/read` | the updated notification, or 404 |
 | PATCH | `/api/notifications/read-all` | `{ updated }` |
