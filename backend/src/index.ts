@@ -5,6 +5,7 @@ import { notificationsRouter } from './routes/notifications.ts'
 import { requireUser } from './auth.ts'
 import { publicClient } from './supabase.ts'
 import { startScheduler } from './scheduler.ts'
+import { be4Router } from './be4/index.ts'
 
 const app = express()
 app.use(express.json())
@@ -33,6 +34,7 @@ app.get('/api/me', requireUser, (req, res) => {
 app.use('/api/catalog', catalogRouter)
 app.use('/api/services', catalogRouter)
 app.use('/api/notifications', notificationsRouter)
+app.use('/api', be4Router)
 
 // Any error thrown in a route ends up here (Express 5 also catches async ones).
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
