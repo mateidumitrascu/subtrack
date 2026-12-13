@@ -268,14 +268,14 @@ export const useStore = create<State>()(
       clearAll: () => set({ subscriptions: [], readNotificationIds: [], dismissedRecIds: [] }),
     }),
     {
-      name: 'subtrack-v1',
+      name: 'subtrack-ui-v2',
       version: 1,
       storage: createJSONStorage(() => localStorage),
       partialize: (s) => ({
-        subscriptions: s.subscriptions,
-        settings: s.settings,
-        readNotificationIds: s.readNotificationIds,
-        dismissedRecIds: s.dismissedRecIds,
+        settings: {
+          lang: s.settings.lang,
+          theme: s.settings.theme,
+        },
       }),
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<State>

@@ -1,297 +1,415 @@
-import { ArrowCounterClockwise, DownloadSimple, Trash } from '@phosphor-icons/react'
-import { useState, type ReactNode } from 'react'
+import { useState, type FormEvent } from 'react'
+import type {
+  Lang,
+  ThemePref,
+  Currency,
+} from '@subtrack/shared/types'
+
+import {
+  CURRENCIES,
+  REMINDER_OPTIONS,
+} from '@subtrack/shared/types'
+
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader, PageHeader } from '../components/ui/Card'
-import { ConfirmDialog } from '../components/ui/Dialog'
-import { describedBy, Field, Input } from '../components/ui/Field'
+import { Field, Input } from '../components/ui/Field'
 import { Segmented } from '../components/ui/Segmented'
 import { Switch } from '../components/ui/Switch'
+
 import { useDocumentTitle, useFormat } from '../hooks'
-import { toISO, today } from '@subtrack/shared/dates'
-import { CURRENCIES, REMINDER_OPTIONS, type Rates } from '@subtrack/shared/types'
 import { useStore } from '../store/store'
-import { useUI } from '../store/ui'
+import { useAuth } from '../store/auth'
+import { updateProfile } from '../lib/profile'
 
 export function SettingsPage() {
   const { t, lang } = useFormat()
+  const ro = lang === 'ro'
+
   const settings = useStore((s) => s.settings)
   const update = useStore((s) => s.updateSettings)
-  const resetDemo = useStore((s) => s.resetDemo)
-  const clearAll = useStore((s) => s.clearAll)
-  const toast = useUI((s) => s.toast)
-  const [confirm, setConfirm] = useState<'reset' | 'clear' | null>(null)
+
+  const user = useAuth((s) => s.user)
+  const signOut = useAuth((s) => s.signOut)
+
+  const [rateEUR, setRateEUR] = useState(
+    String(settings.rates.EUR),
+  )
+
+  const [rateUSD, setRateUSD] = useState(
+    String(settings.rates.USD),
+  )
+
+  const [saving, setSaving] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+
+  const busy = saving || loggingOut
+
   useDocumentTitle(t.settings.title)
 
-  const exportData = () => {
-    const { subscriptions, settings: s } = useStore.getState()
-    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), settings: s, subscriptions }, null, 2)], {
-      type: 'application/json',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `subtrack-${toISO(today())}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-    toast({ message: t.settings.toastExported, tone: 'good' })
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+
+    if (!user || busy) return
+
+    setError('')
+    setSuccess('')
+
+    const current = useStore.getState().settings
+    const name = current.userName.trim()
+
+    const EUR = Number(rateEUR.replace(',', '.'))
+    const USD = Number(rateUSD.replace(',', '.'))
+
+    if (name.length < 2 || name.length > 100) {
+      setError(
+        ro
+          ? 'Numele trebuie să aibă între 2 și 100 de caractere.'
+          : 'Name must contain between 2 and 100 characters.',
+      )
+      return
+    }
+
+    if (
+      !Number.isFinite(EUR) ||
+      !Number.isFinite(USD) ||
+      EUR <= 0 ||
+      USD <= 0
+    ) {
+      setError(
+        ro
+          ? 'Introdu cursuri valutare valide.'
+          : 'Enter valid exchange rates.',
+      )
+      return
+    }
+
+    const nextSettings = {
+      ...current,
+      userName: name,
+      rates: { EUR, USD },
+    }
+
+    setSaving(true)
+
+    try {
+      await updateProfile(user.id, nextSettings)
+
+      update(nextSettings)
+
+      setSuccess(
+        ro
+          ? 'Modificările au fost salvate.'
+          : 'Changes saved successfully.',
+      )
+    } catch {
+      setError(
+        ro
+          ? 'Salvarea nu a reușit.'
+          : 'Unable to save your profile.',
+      )
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function logout() {
+    if (busy) return
+
+    setLoggingOut(true)
+    setError('')
+    setSuccess('')
+
+    try {
+      await signOut()
+    } catch {
+      setError(
+        ro
+          ? 'Deconectarea nu a reușit.'
+          : 'Unable to sign out.',
+      )
+    } finally {
+      setLoggingOut(false)
+    }
   }
 
   return (
     <>
-      <PageHeader title={t.settings.title} description={t.settings.subtitle} />
+      <PageHeader
+        title={t.settings.title}
+        description={t.settings.subtitle}
+      />
 
-      <div className="grid max-w-3xl gap-4">
-        <Card aria-labelledby="set-profile">
-          <CardHeader id="set-profile" title={t.settings.profile} />
-          <div className="grid grid-cols-1 gap-5 p-5 sm:grid-cols-2">
-            <TextSetting
-              key={`name-${settings.userName}`}
-              id="set-name"
-              label={t.settings.name}
-              value={settings.userName}
-              onCommit={(v) => update({ userName: v })}
-            />
-            <TextSetting
-              key={`email-${settings.userEmail}`}
-              id="set-email"
-              label={t.settings.email}
-              type="email"
-              value={settings.userEmail}
-              onCommit={(v) => update({ userEmail: v })}
-            />
+      <form
+        onSubmit={save}
+        className="grid max-w-3xl gap-4"
+      >
+        <Card>
+          <CardHeader title={t.settings.profile} />
+
+          <div className="grid gap-5 p-5 sm:grid-cols-2">
+            <Field id="set-name" label={t.settings.name}>
+              <Input
+                id="set-name"
+                value={settings.userName}
+                maxLength={100}
+                disabled={busy}
+                onChange={(e) => {
+                  update({ userName: e.target.value })
+                  setSuccess('')
+                }}
+              />
+            </Field>
+
+            <Field id="set-email" label={t.settings.email}>
+              <Input
+                id="set-email"
+                type="email"
+                value={user?.email ?? ''}
+                readOnly
+              />
+            </Field>
           </div>
         </Card>
 
-        <Card aria-labelledby="set-prefs">
-          <CardHeader id="set-prefs" title={t.settings.prefs} />
-          <div className="divide-y divide-line px-5 pb-1">
-            <Row label={t.settings.language}>
-              <Segmented
+        <Card>
+          <CardHeader title={t.settings.prefs} />
+
+          <div className="flex flex-col gap-5 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-medium text-fg">
+                {t.settings.language}
+              </span>
+
+              <Segmented<Lang>
                 label={t.settings.language}
-                value={lang}
-                onChange={(v) => update({ lang: v })}
+                value={settings.lang}
+                onChange={(value) => {
+                  if (!busy) update({ lang: value })
+                }}
                 options={[
                   { value: 'ro', label: 'Română' },
                   { value: 'en', label: 'English' },
                 ]}
               />
-            </Row>
-            <Row label={t.settings.theme}>
-              <Segmented
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+              <span className="text-sm font-medium text-fg">
+                {t.settings.theme}
+              </span>
+
+              <Segmented<ThemePref>
                 label={t.settings.theme}
                 value={settings.theme}
-                onChange={(v) => update({ theme: v })}
+                onChange={(value) => {
+                  if (!busy) update({ theme: value })
+                }}
                 options={[
-                  { value: 'system', label: t.settings.themeSystem },
-                  { value: 'light', label: t.settings.themeLight },
-                  { value: 'dark', label: t.settings.themeDark },
+                  {
+                    value: 'system',
+                    label: t.settings.themeSystem,
+                  },
+                  {
+                    value: 'light',
+                    label: t.settings.themeLight,
+                  },
+                  {
+                    value: 'dark',
+                    label: t.settings.themeDark,
+                  },
                 ]}
               />
-            </Row>
-            <Row label={t.settings.baseCurrency} hint={t.settings.baseCurrencyHint}>
-              <Segmented
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-5">
+              <span className="text-sm font-medium text-fg">
+                {t.settings.baseCurrency}
+              </span>
+
+              <Segmented<Currency>
                 label={t.settings.baseCurrency}
                 value={settings.baseCurrency}
-                onChange={(v) => update({ baseCurrency: v })}
-                options={CURRENCIES.map((c) => ({ value: c, label: c }))}
+                onChange={(value) => {
+                  if (!busy) {
+                    update({ baseCurrency: value })
+                    setSuccess('')
+                  }
+                }}
+                options={CURRENCIES.map((value) => ({
+                  value,
+                  label: value,
+                }))}
               />
-            </Row>
-            <Row label={t.settings.rates} hint={t.settings.ratesHint}>
-              <div className="flex gap-3">
-                {(['EUR', 'USD'] as const).map((cur) => (
-                  <RateSetting
-                    key={`${cur}-${settings.rates[cur]}-${lang}`}
-                    currency={cur}
-                    rates={settings.rates}
-                    onCommit={(rates) => update({ rates })}
-                  />
-                ))}
-              </div>
-            </Row>
-            <Row label={t.settings.student} hint={t.settings.studentHint} labelId="set-student">
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 border-t border-line pt-5">
+              <Field id="rate-eur" label="1 EUR (RON)">
+                <Input
+                  id="rate-eur"
+                  inputMode="decimal"
+                  value={rateEUR}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setRateEUR(e.target.value)
+                    setSuccess('')
+                  }}
+                />
+              </Field>
+
+              <Field id="rate-usd" label="1 USD (RON)">
+                <Input
+                  id="rate-usd"
+                  inputMode="decimal"
+                  value={rateUSD}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setRateUSD(e.target.value)
+                    setSuccess('')
+                  }}
+                />
+              </Field>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t border-line pt-5">
+              <span id="student-label" className="text-sm text-fg">
+                {t.settings.student}
+              </span>
+
               <Switch
                 checked={settings.isStudent}
-                onChange={(v) => update({ isStudent: v })}
-                labelledBy="set-student"
+                labelledBy="student-label"
+                disabled={busy}
+                onChange={(value) => {
+                  update({ isStudent: value })
+                  setSuccess('')
+                }}
               />
-            </Row>
+            </div>
           </div>
         </Card>
 
-        <Card aria-labelledby="set-notif">
-          <CardHeader id="set-notif" title={t.settings.notif} description={t.settings.channelsNote} />
-          <div className="divide-y divide-line px-5 pb-1">
-            <Row label={t.settings.defaultReminder}>
-              <Segmented
+        <Card>
+          <CardHeader
+            title={t.settings.notif}
+            description={
+              ro
+                ? 'Preferințele pentru notificări.'
+                : 'Notification preferences.'
+            }
+          />
+
+          <div className="flex flex-col gap-5 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm text-fg">
+                {t.settings.defaultReminder}
+              </span>
+
+              <Segmented<number>
                 label={t.settings.defaultReminder}
                 value={settings.defaultReminderDays}
-                onChange={(v) => update({ defaultReminderDays: v })}
-                options={REMINDER_OPTIONS.map((n) => ({ value: n, label: t.form.reminderOption(n) }))}
+                onChange={(value) => {
+                  if (!busy) {
+                    update({ defaultReminderDays: value })
+                    setSuccess('')
+                  }
+                }}
+                options={REMINDER_OPTIONS.map((value) => ({
+                  value,
+                  label: t.form.reminderOption(value),
+                }))}
               />
-            </Row>
-            <Row label={t.settings.inApp} hint={t.settings.inAppHint} labelId="set-inapp">
-              <Switch checked onChange={() => {}} disabled labelledBy="set-inapp" />
-            </Row>
-            <Row label={t.settings.emailChannel} hint={t.settings.emailHint} labelId="set-ch-email">
-              <Switch
-                checked={settings.channels.email}
-                onChange={(v) => update({ channels: { ...settings.channels, email: v } })}
-                labelledBy="set-ch-email"
-              />
-            </Row>
-            <Row label={t.settings.push} hint={t.settings.pushHint} labelId="set-ch-push">
-              <Switch
-                checked={settings.channels.push}
-                onChange={(v) => update({ channels: { ...settings.channels, push: v } })}
-                labelledBy="set-ch-push"
-              />
-            </Row>
-            <Row label={t.settings.digest} hint={t.settings.digestHint} labelId="set-ch-digest">
-              <Switch
-                checked={settings.channels.digest}
-                onChange={(v) => update({ channels: { ...settings.channels, digest: v } })}
-                labelledBy="set-ch-digest"
-              />
-            </Row>
+            </div>
+
+            {([
+              ['email', t.settings.emailChannel],
+              ['push', t.settings.push],
+              ['digest', t.settings.digest],
+            ] as const).map(([channel, label]) => (
+              <div
+                key={channel}
+                className="flex items-center justify-between gap-3 border-t border-line pt-5"
+              >
+                <span
+                  id={`channel-${channel}`}
+                  className="text-sm text-fg"
+                >
+                  {label}
+                </span>
+
+                <Switch
+                  checked={settings.channels[channel]}
+                  labelledBy={`channel-${channel}`}
+                  disabled={busy}
+                  onChange={(value) => {
+                    update({
+                      channels: {
+                        ...useStore.getState().settings.channels,
+                        [channel]: value,
+                      },
+                    })
+
+                    setSuccess('')
+                  }}
+                />
+              </div>
+            ))}
           </div>
         </Card>
 
-        <Card aria-labelledby="set-data">
-          <CardHeader id="set-data" title={t.settings.data} description={t.settings.storage} />
-          <div className="flex flex-wrap gap-2 p-5">
-            <Button variant="secondary" onClick={exportData}>
-              <DownloadSimple size={16} weight="bold" aria-hidden />
-              {t.settings.export}
-            </Button>
-            <Button variant="secondary" onClick={() => setConfirm('reset')}>
-              <ArrowCounterClockwise size={16} weight="bold" aria-hidden />
-              {t.settings.reset}
-            </Button>
-            <Button variant="ghostDanger" onClick={() => setConfirm('clear')}>
-              <Trash size={16} weight="bold" aria-hidden />
-              {t.settings.clear}
-            </Button>
+        <Card>
+          <CardHeader
+            title={ro ? 'Contul meu' : 'My account'}
+          />
+
+          <div className="flex flex-col gap-4 p-5">
+            {error && (
+              <p
+                role="alert"
+                className="rounded-[10px] border border-bad bg-bad-soft p-3 text-sm text-bad-text"
+              >
+                {error}
+              </p>
+            )}
+
+            {success && (
+              <p role="status" className="text-sm text-emerald-500">
+                {success}
+              </p>
+            )}
+
+            <div className="flex flex-wrap gap-3">
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || !user}
+              >
+                {saving
+                  ? ro ? 'Se salvează...' : 'Saving...'
+                  : ro ? 'Salvează modificările' : 'Save changes'}
+              </Button>
+
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy || !user}
+                onClick={logout}
+              >
+                {loggingOut
+                  ? ro ? 'Se deconectează...' : 'Signing out...'
+                  : ro ? 'Deconectare' : 'Sign out'}
+              </Button>
+            </div>
+
+            <p className="text-xs text-fg-3">
+              {ro
+                ? 'Tema este salvată local. Preferințele contului sunt salvate prin butonul de mai sus.'
+                : 'Theme is stored locally. Account preferences are saved using the button above.'}
+            </p>
           </div>
         </Card>
-      </div>
-
-      <ConfirmDialog
-        open={confirm === 'reset'}
-        onClose={() => setConfirm(null)}
-        title={t.settings.resetTitle}
-        description={t.settings.resetBody}
-        confirmLabel={t.settings.reset}
-        tone="primary"
-        onConfirm={() => {
-          resetDemo()
-          toast({ message: t.settings.toastReset, tone: 'good' })
-        }}
-      />
-      <ConfirmDialog
-        open={confirm === 'clear'}
-        onClose={() => setConfirm(null)}
-        title={t.settings.clearTitle}
-        description={t.settings.clearBody}
-        confirmLabel={t.settings.clear}
-        onConfirm={() => {
-          clearAll()
-          toast({ message: t.settings.toastCleared })
-        }}
-      />
+      </form>
     </>
-  )
-}
-
-function Row({
-  label,
-  hint,
-  labelId,
-  children,
-}: {
-  label: string
-  hint?: string
-  labelId?: string
-  children: ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-      <div className="min-w-0">
-        <p id={labelId} className="text-sm font-medium text-fg">
-          {label}
-        </p>
-        {hint && <p className="mt-0.5 text-[13px] leading-snug text-fg-3">{hint}</p>}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  )
-}
-
-function TextSetting({
-  id,
-  label,
-  value,
-  type = 'text',
-  onCommit,
-}: {
-  id: string
-  label: string
-  value: string
-  type?: string
-  onCommit: (v: string) => void
-}) {
-  const [draft, setDraft] = useState(value)
-  return (
-    <Field id={id} label={label}>
-      <Input
-        id={id}
-        type={type}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => draft.trim() && draft !== value && onCommit(draft.trim())}
-      />
-    </Field>
-  )
-}
-
-function RateSetting({
-  currency,
-  rates,
-  onCommit,
-}: {
-  currency: 'EUR' | 'USD'
-  rates: Rates
-  onCommit: (rates: Rates) => void
-}) {
-  const { t, lang } = useFormat()
-  const [draft, setDraft] = useState(String(rates[currency]).replace('.', lang === 'ro' ? ',' : '.'))
-  const [error, setError] = useState<string>()
-  const id = `rate-${currency}`
-  const commit = () => {
-    const value = Number(draft.replace(',', '.'))
-    if (!Number.isFinite(value) || value <= 0) {
-      setError(t.settings.errRate)
-      return
-    }
-    setError(undefined)
-    if (value !== rates[currency]) onCommit({ ...rates, [currency]: value })
-  }
-  return (
-    <Field id={id} label={`1 ${currency}`} error={error} className="w-32">
-      <div className="relative">
-        <Input
-          id={id}
-          inputMode="decimal"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          invalid={Boolean(error)}
-          className="pr-9 tabular"
-          {...describedBy(id, error)}
-        />
-        <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[13px] text-fg-3">
-          lei
-        </span>
-      </div>
-    </Field>
   )
 }
