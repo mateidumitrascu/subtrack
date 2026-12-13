@@ -89,6 +89,11 @@ export interface Rates {
   USD: number
 }
 
+export interface BudgetSettings {
+  monthlyBudget: number | null
+  budgetCurrency: Currency | null
+}
+
 export interface Settings {
   lang: Lang
   theme: ThemePref
