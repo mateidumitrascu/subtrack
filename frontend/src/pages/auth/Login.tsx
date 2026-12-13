@@ -18,7 +18,6 @@ export function Login() {
 
   const session = useAuth((s) => s.session)
   const isLoading = useAuth((s) => s.isLoading)
-  const isRecovering = useAuth((s) => s.isRecovering)
   const signIn = useAuth((s) => s.signIn)
 
   const [email, setEmail] = useState('')
@@ -56,7 +55,9 @@ export function Login() {
     setPasswordError(
       password
         ? ''
-        : ro ? 'Introdu parola.' : 'Enter your password.',
+        : ro
+          ? 'Introdu parola.'
+          : 'Enter your password.',
     )
 
     if (!validEmail || !password) return
@@ -72,10 +73,6 @@ export function Login() {
     }
   }
 
-  if (isRecovering) {
-    return <Navigate to="/reset-password" replace />
-  }
-
   if (!isLoading && session) {
     return <Navigate to={destination} replace />
   }
@@ -89,14 +86,6 @@ export function Login() {
           : 'Sign in to manage your subscriptions.'
       }
     >
-      {location.state?.passwordReset && (
-        <p role="status" className="mb-4 text-sm text-emerald-500">
-          {ro
-            ? 'Parola a fost actualizată cu succes.'
-            : 'Your password has been updated successfully.'}
-        </p>
-      )}
-
       <form
         noValidate
         onSubmit={submit}
@@ -138,13 +127,6 @@ export function Login() {
             setError('')
           }}
         />
-
-        <Link
-          to="/forgot-password"
-          className="self-end text-sm text-accent hover:underline"
-        >
-          {ro ? 'Ai uitat parola?' : 'Forgot password?'}
-        </Link>
 
         {error && (
           <p

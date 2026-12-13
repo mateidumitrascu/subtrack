@@ -18,8 +18,6 @@ import { Landing } from './pages/Landing'
 import { NotFound } from './pages/NotFound'
 import { Login } from './pages/auth/Login'
 import { Register } from './pages/auth/Register'
-import { ForgotPassword } from './pages/auth/ForgotPassword'
-import { ResetPassword } from './pages/auth/ResetPassword'
 
 function DocumentSync() {
   const dark = useIsDark()
@@ -60,16 +58,6 @@ const router = createBrowserRouter([
       { path: '/', element: <Landing /> },
       { path: '/login', element: <Login /> },
       { path: '/register', element: <Register /> },
-
-      {
-        path: '/forgot-password',
-        element: <ForgotPassword />,
-      },
-
-      {
-        path: '/reset-password',
-        element: <ResetPassword />,
-      },
 
       {
         element: <ProtectedRoute />,

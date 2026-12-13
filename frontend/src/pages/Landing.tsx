@@ -26,6 +26,7 @@ import type { Charge } from '@subtrack/shared/types'
 import { cn } from '../lib/cn'
 import { createSeed } from '@subtrack/shared/seed'
 import { useStore } from '../store/store'
+import { useAuth } from '../store/auth'
 
 const ease = [0.16, 1, 0.3, 1] as const
 
@@ -55,7 +56,17 @@ function useDemoData() {
 
 export function Landing() {
   const f = useFormat()
-  const { t } = f
+  const { t, lang } = f
+  const ro = lang === 'ro'
+  const session = useAuth((s) => s.session)
+  const isLoading = useAuth((s) => s.isLoading)
+  const authPath = session ? '/app' : '/login'
+
+const authLabel = session
+  ? (ro ? 'Deschide aplicația' : 'Open app')
+  : (ro ? 'Autentificare' : 'Sign in')
+
+const showRegister = !isLoading && !session
   const demo = useDemoData()
   const today = useToday()
   useDocumentTitle(t.common.tagline)
@@ -83,8 +94,8 @@ export function Landing() {
           <div className="ml-auto flex items-center gap-1">
             <LangToggle />
             <ThemeToggle />
-            <ButtonLink to="/app" variant="primary" size="sm" className="ml-1 sm:h-10 sm:px-4 sm:text-sm">
-              {t.common.openDemo}
+            <ButtonLink to={authPath} variant="primary" size="sm" className="ml-1 sm:h-10 sm:px-4 sm:text-sm">
+              {authLabel}
             </ButtonLink>
           </div>
         </div>
@@ -109,8 +120,8 @@ export function Landing() {
               {t.landing.heroBody}
             </motion.p>
             <motion.div variants={fadeUp} className="mt-8 flex flex-wrap gap-3">
-              <ButtonLink to="/app" variant="primary" size="lg" className="group">
-                {t.common.openDemo}
+              <ButtonLink to={authPath} variant="primary" size="lg" className="group">
+                {authLabel}
                 <ArrowRight
                   size={18}
                   weight="bold"
@@ -118,6 +129,11 @@ export function Landing() {
                   className="transition-transform duration-200 group-hover:translate-x-0.5"
                 />
               </ButtonLink>
+              {showRegister && (
+                <ButtonLink to="/register" variant="secondary" size="lg">
+                  {ro ? 'Creează un cont' : 'Create account'}
+                </ButtonLink>
+              )}
               <a
                 href="#functii"
                 className="inline-flex h-12 items-center rounded-[10px] border border-line-strong bg-surface px-5 text-[15px] font-medium text-fg transition-colors hover:bg-surface-2"
@@ -135,6 +151,9 @@ export function Landing() {
               className="relative"
             >
               <UpcomingPreview upcoming={demo.upcoming} />
+              <p className="mt-3 text-center text-xs text-fg-3">
+                {ro ? 'Exemplu cu date fictive' : 'Example with fictional data'}
+              </p>
             </motion.div>
             {alert && (
               <motion.div
@@ -155,6 +174,9 @@ export function Landing() {
             <h2 className="max-w-[20ch] text-3xl leading-tight font-semibold tracking-tight text-fg md:text-[44px]">
               {t.landing.featuresTitle}
             </h2>
+            <p className="mt-3 text-sm text-fg-3">
+              {ro ? 'Exemple calculate din date fictive.' : 'Examples calculated from fictional data.'}
+            </p>
 
             <div className="mt-12 grid grid-cols-1 gap-4 lg:grid-cols-6">
               <Reveal className="lg:col-span-4">
@@ -274,12 +296,12 @@ export function Landing() {
           <div className="mx-auto flex max-w-[1200px] flex-col gap-8 px-4 py-20 sm:px-6 md:flex-row md:items-end md:justify-between md:py-24">
             <div>
               <h2 className="max-w-[22ch] text-3xl leading-tight font-semibold tracking-tight text-fg md:text-[44px]">
-                {t.landing.ctaTitle}
+                {ro ? 'Începe să îți gestionezi abonamentele.' : 'Start managing your subscriptions.'}
               </h2>
-              <p className="mt-4 max-w-[52ch] text-lg text-fg-2">{t.landing.ctaBody(demo.subs.length)}</p>
+              <p className="mt-4 max-w-[52ch] text-lg text-fg-2">{ro ? 'Autentifică-te sau creează un cont pentru a utiliza aplicația. Exemplele de mai sus folosesc date fictive.' : 'Sign in or create an account to use the app. The examples above use fictional data.'}</p>
             </div>
-            <ButtonLink to="/app" variant="primary" size="lg" className="group self-start md:self-auto">
-              {t.common.openDemo}
+            <ButtonLink to={authPath} variant="primary" size="lg" className="group self-start md:self-auto">
+              {authLabel}
               <ArrowRight
                 size={18}
                 weight="bold"
@@ -294,7 +316,7 @@ export function Landing() {
       <footer className="border-t border-line">
         <div className="mx-auto flex max-w-[1200px] flex-col gap-4 px-4 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <Logo />
-          <p className="text-[13px] text-fg-3">{t.landing.footer}</p>
+          <p className="text-[13px] text-fg-3">{ro ? 'SubTrack — proiect universitar. Exemplele de pe această pagină folosesc date fictive.' : 'SubTrack — university project. Examples on this page use fictional data.'}</p>
         </div>
       </footer>
     </div>

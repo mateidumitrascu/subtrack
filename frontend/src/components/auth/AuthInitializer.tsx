@@ -4,17 +4,12 @@ import { useAuth } from '../../store/auth'
 
 export function AuthInitializer() {
   const setSession = useAuth((s) => s.setSession)
-  const setRecovering = useAuth((s) => s.setRecovering)
 
   useEffect(() => {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(
-      (event, session) => {
-        if (event === 'PASSWORD_RECOVERY') {
-          setRecovering(true)
-        }
-
+      (_event, session) => {
         setSession(session)
       },
     )
@@ -22,7 +17,7 @@ export function AuthInitializer() {
     return () => {
       subscription.unsubscribe()
     }
-  }, [setSession, setRecovering])
+  }, [setSession])
 
   return null
 }
