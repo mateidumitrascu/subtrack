@@ -6,11 +6,9 @@ interface AuthState {
   user: User | null
   session: Session | null
   isLoading: boolean
-  isRecovering: boolean
 
   setSession: (session: Session | null) => void
   setLoading: (value: boolean) => void
-  setRecovering: (value: boolean) => void
 
   signIn: (
     email: string,
@@ -24,28 +22,21 @@ interface AuthState {
   ) => Promise<boolean>
 
   signOut: () => Promise<void>
-  forgotPassword: (email: string) => Promise<void>
-  resetPassword: (password: string) => Promise<void>
 }
 
 export const useAuth = create<AuthState>()((set) => ({
   user: null,
   session: null,
   isLoading: true,
-  isRecovering: false,
 
   setSession: (session) =>
     set({
       session,
       user: session?.user ?? null,
       isLoading: false,
-      ...(!session ? { isRecovering: false } : {}),
     }),
 
   setLoading: (isLoading) => set({ isLoading }),
-
-  setRecovering: (isRecovering) =>
-    set({ isRecovering }),
 
   signIn: async (email, password) => {
     const { error } =
@@ -62,8 +53,6 @@ export const useAuth = create<AuthState>()((set) => ({
       email: email.trim(),
       password,
       options: {
-        emailRedirectTo:
-          `${window.location.origin}/login`,
         data: {
           full_name: name.trim(),
         },
@@ -85,29 +74,7 @@ export const useAuth = create<AuthState>()((set) => ({
     set({
       session: null,
       user: null,
-      isRecovering: false,
       isLoading: false,
     })
-  },
-
-  forgotPassword: async (email) => {
-    const { error } =
-      await supabase.auth.resetPasswordForEmail(
-        email.trim(),
-        {
-          redirectTo:
-            `${window.location.origin}/reset-password`,
-        },
-      )
-
-    if (error) throw error
-  },
-
-  resetPassword: async (password) => {
-    const { error } = await supabase.auth.updateUser({
-      password,
-    })
-
-    if (error) throw error
   },
 }))

@@ -21,6 +21,8 @@ import { useStore } from '../store/store'
 import { useAuth } from '../store/auth'
 import { updateProfile } from '../lib/profile'
 
+import { BudgetSettingsCard } from '../components/auth/BudgetSettingsCard'
+
 export function SettingsPage() {
   const { t, lang } = useFormat()
   const ro = lang === 'ro'
@@ -289,6 +291,8 @@ export function SettingsPage() {
             </div>
           </div>
         </Card>
+
+        <BudgetSettingsCard />
 
         <Card>
           <CardHeader

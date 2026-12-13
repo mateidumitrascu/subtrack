@@ -6,6 +6,7 @@ import {
   List,
   PiggyBank,
   Plus,
+  SignOut,
   SquaresFour,
   Stack,
   TrendUp,
@@ -18,6 +19,7 @@ import { useNotifications } from '../../hooks'
 import { useI18n } from '../../i18n'
 import { cn } from '../../lib/cn'
 import { useStore } from '../../store/store'
+import { useAuth } from '../../store/auth'
 import { useUI } from '../../store/ui'
 import { NotificationItem } from '../NotificationItem'
 import { Button, IconButton } from '../ui/Button'
@@ -88,28 +90,70 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
   )
 }
 
-function UserCard() {
-  const { t } = useI18n()
-  const name = useStore((s) => s.settings.userName)
+function UserCard({ onNavigate }: { onNavigate?: () => void }) {
+  const { lang } = useI18n()
+  const ro = lang === 'ro'
+  const name = useStore((s) => s.settings.userName).trim()
+  const signOut = useAuth((s) => s.signOut)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState(false)
   const initials = name
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((w) => w[0]?.toUpperCase())
     .join('')
+
+  async function handleLogout() {
+    if (loggingOut) return
+    setLoggingOut(true)
+    setLogoutError(false)
+    try {
+      await signOut()
+    } catch {
+      setLogoutError(true)
+    } finally {
+      setLoggingOut(false)
+    }
+  }
+
   return (
-    <Link
-      to="/app/settings"
-      className="flex items-center gap-3 rounded-[10px] px-2 py-2 transition-colors hover:bg-surface-2"
-    >
-      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent-soft text-[13px] font-semibold text-accent">
-        {initials || '?'}
-      </span>
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium text-fg">{name}</span>
-        <span className="block text-xs text-fg-3">{t.common.demoUser}</span>
-      </span>
-    </Link>
+    <div className="flex flex-col gap-1">
+      <Link
+        to="/app/settings"
+        onClick={onNavigate}
+        className="flex items-center gap-3 rounded-[10px] px-2 py-2 transition-colors hover:bg-surface-2"
+      >
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent-soft text-[13px] font-semibold text-accent">
+          {initials || '?'}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-fg">
+            {name || (ro ? 'Utilizator' : 'User')}
+          </span>
+          <span className="block text-xs text-fg-3">
+            {ro ? 'Contul meu' : 'My account'}
+          </span>
+        </span>
+      </Link>
+      <Button
+        type="button"
+        variant="ghost"
+        className="w-full justify-start"
+        disabled={loggingOut}
+        onClick={handleLogout}
+      >
+        <SignOut size={18} aria-hidden />
+        {loggingOut
+          ? (ro ? 'Se deconectează...' : 'Signing out...')
+          : (ro ? 'Deconectare' : 'Sign out')}
+      </Button>
+      {logoutError && (
+        <p role="alert" className="px-2 text-xs text-bad-text">
+          {ro ? 'Deconectarea nu a reușit.' : 'Unable to sign out.'}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -235,7 +279,7 @@ export function AppShell() {
 
       <aside className="sticky top-0 hidden h-[100dvh] flex-col border-r border-line px-3 pt-4 pb-3 lg:flex">
         <div className="flex h-10 items-center px-2">
-          <Logo />
+          <Logo to="/app" />
         </div>
         <nav aria-label={t.common.primaryNav} className="mt-6 flex-1 overflow-y-auto">
           <NavItems />
@@ -246,14 +290,14 @@ export function AppShell() {
       <Sheet
         open={navOpen}
         onClose={() => setNavOpen(false)}
-        title={<Logo />}
+        title={<Logo to="/app" />}
         side="left"
       >
         <nav aria-label={t.common.primaryNav} className="p-3">
           <NavItems onNavigate={() => setNavOpen(false)} />
         </nav>
         <div className="border-t border-line p-3">
-          <UserCard />
+          <UserCard onNavigate={() => setNavOpen(false)} />
         </div>
       </Sheet>
 

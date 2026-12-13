@@ -7,7 +7,6 @@ import { ProfileGate } from './ProfileGate'
 export function ProtectedRoute() {
   const session = useAuth((s) => s.session)
   const isLoading = useAuth((s) => s.isLoading)
-  const isRecovering = useAuth((s) => s.isRecovering)
 
   const { lang } = useI18n()
   const location = useLocation()
@@ -30,10 +29,6 @@ export function ProtectedRoute() {
         </p>
       </main>
     )
-  }
-
-  if (isRecovering) {
-    return <Navigate to="/reset-password" replace />
   }
 
   if (!session) {
