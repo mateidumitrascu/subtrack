@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { requireUser } from '../auth.ts'
+import { fromRow, parsePreferences, PREFERENCE_COLUMNS, toRow } from '../lib/notificationPreferences.ts'
 
 /**
  * In-app notifications of the signed-in user.
@@ -26,6 +27,29 @@ notificationsRouter.get('/', async (req, res) => {
   if (unread.error) throw unread.error
 
   res.json({ notifications: data.map(toApi), unreadCount: unread.count ?? 0 })
+})
+
+// GET /api/notifications/preferences  ->  NotificationPreferences
+notificationsRouter.get('/preferences', async (req, res) => {
+  const { data, error } = await req.db!.from('profiles').select(PREFERENCE_COLUMNS).single()
+  if (error) throw error
+
+  res.json(fromRow(data))
+})
+
+// PUT /api/notifications/preferences  ->  the saved NotificationPreferences
+notificationsRouter.put('/preferences', async (req, res) => {
+  const preferences = parsePreferences(req.body) // 400 if anything is missing or wrong
+
+  const { data, error } = await req.db!
+    .from('profiles')
+    .update(toRow(preferences))
+    .eq('id', req.userId!)
+    .select(PREFERENCE_COLUMNS)
+    .single()
+  if (error) throw error
+
+  res.json(fromRow(data))
 })
 
 // PATCH /api/notifications/read-all  ->  { updated }
