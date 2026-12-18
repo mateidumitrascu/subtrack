@@ -4,7 +4,9 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { useToday } from '../hooks'
 import { useI18n } from '../i18n'
-import { CATALOG, getService, POPULAR_IDS, type CatalogService } from '../lib/catalog'
+import type { CatalogService } from '@subtrack/shared/catalog'
+import { fetchCatalog, type CatalogResponse } from '../lib/api/catalog'
+import { isValidDate, parsePrice } from '../lib/subscriptionFormValidation'
 import { toISO } from '@subtrack/shared/dates'
 import { currentTerms, effectiveStatus } from '@subtrack/shared/schedule'
 import {
@@ -52,8 +54,6 @@ const normalize = (s: string) =>
     .replace(/\p{Diacritic}/gu, '')
     .toLowerCase()
 
-const parsePrice = (raw: string) => Number(raw.trim().replace(/\s/g, '').replace(',', '.'))
-
 const priceText = (n: number, lang: 'ro' | 'en') =>
   lang === 'ro' ? String(n).replace('.', ',') : String(n)
 
@@ -65,11 +65,12 @@ export function SubscriptionSheet() {
   const sub = useStore((s) => s.subscriptions.find((x) => x.id === editingId))
   const { t } = useI18n()
   const editing = Boolean(editingId && sub)
+  const busy = useStore((s) => s.mutationPending)
 
   return (
     <Sheet
       open={formOpen}
-      onClose={closeForm}
+      onClose={() => { if (!busy) closeForm() }}
       title={editing ? t.form.editTitle : t.form.addTitle}
     >
       <SubscriptionForm key={editingId ?? 'new'} sub={editing ? sub : undefined} onDone={closeForm} />
@@ -83,6 +84,7 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
   const settings = useStore((s) => s.settings)
   const add = useStore((s) => s.addSubscription)
   const update = useStore((s) => s.updateSubscription)
+  const busy = useStore((s) => s.mutationPending)
   const toast = useUI((s) => s.toast)
   const navigate = useNavigate()
 
@@ -128,6 +130,21 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
   const [errors, setErrors] = useState<Errors>({})
   const [submitted, setSubmitted] = useState(false)
   const [query, setQuery] = useState('')
+  const [submitError, setSubmitError] = useState('')
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null)
+  const [catalogError, setCatalogError] = useState('')
+  const [catalogAttempt, setCatalogAttempt] = useState(0)
+  useEffect(() => {
+    if (step !== 'pick') return
+    const controller = new AbortController()
+    setCatalogError('')
+    void fetchCatalog(controller.signal).then((value) => {
+      if (!controller.signal.aborted) setCatalog(value)
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setCatalogError(error instanceof Error ? error.message : 'API error')
+    })
+    return () => controller.abort()
+  }, [step, catalogAttempt])
   const formRef = useRef<HTMLFormElement>(null)
   const stepChanged = useRef(false)
 
@@ -149,9 +166,10 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
   const validate = (f: FormState): Errors => {
     const e: Errors = {}
     if (!f.name.trim()) e.name = t.form.errName
+    else if (f.name.trim().length > 100) e.name = lang === 'ro' ? 'Maximum 100 de caractere.' : 'Maximum 100 characters.'
     const price = parsePrice(f.price)
     if (f.price.trim() === '' || !Number.isFinite(price) || price < 0) e.price = t.form.errPrice
-    if (!f.nextDate) e.nextDate = t.form.errDate
+    if (!isValidDate(f.nextDate)) e.nextDate = t.form.errDate
     else if (f.nextDate < toISO(today)) e.nextDate = t.form.errDatePast
     return e
   }
@@ -174,8 +192,14 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
     setStep('details')
   }
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busy) return
+    setSubmitError('')
+    if (form.plan.trim().length > 100 || form.paymentMethod.trim().length > 100 || form.notes.trim().length > 2000) {
+      setSubmitError(lang === 'ro' ? 'Plan/metodă de plată: maximum 100 de caractere; notițe: maximum 2000.' : 'Plan/payment method: maximum 100 characters; notes: maximum 2000.')
+      return
+    }
     setSubmitted(true)
     const found = validate(form)
     setErrors(found)
@@ -199,25 +223,29 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
       usage: form.usage,
       notes: form.notes,
     }
-    if (sub) {
-      update(sub.id, input)
-      toast({ message: t.detail.toastSaved, tone: 'good' })
-    } else {
-      const id = add(input)
-      toast({
-        message: t.detail.toastAdded(input.name.trim()),
-        tone: 'good',
-        action: { label: t.common.view, run: () => navigate(`/app/subscriptions/${id}`) },
-      })
+    try {
+      if (sub) {
+        await update(sub.id, input)
+        toast({ message: t.detail.toastSaved, tone: 'good' })
+      } else {
+        const id = await add(input)
+        toast({
+          message: t.detail.toastAdded(input.name.trim()),
+          tone: 'good',
+          action: { label: t.common.view, run: () => navigate(`/app/subscriptions/${id}`) },
+        })
+      }
+      onDone()
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : (lang === 'ro' ? 'Salvarea a eșuat.' : 'Save failed.'))
     }
-    onDone()
   }
 
   if (step === 'pick') {
     const q = normalize(query.trim())
     const results = q
-      ? CATALOG.filter((s) => normalize(s.name).includes(q))
-      : POPULAR_IDS.map((id) => getService(id)).filter((s): s is CatalogService => Boolean(s))
+      ? (catalog?.services ?? []).filter((s) => normalize(s.name).includes(q))
+      : (catalog?.popularIds ?? []).map((id) => catalog?.services.find((s) => s.id === id)).filter((s): s is CatalogService => Boolean(s))
     return (
       <div className="p-5">
         <label htmlFor="service-search" className="sr-only">
@@ -244,7 +272,14 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
         <h3 className="mt-6 mb-3 text-[13px] font-medium text-fg-2">
           {q ? t.form.results : t.form.popular}
         </h3>
-        {results.length > 0 ? (
+        {catalogError ? (
+          <div role="alert" className="space-y-2 text-sm text-bad-text">
+            <p>{catalogError}</p>
+            <Button onClick={() => setCatalogAttempt((n) => n + 1)}>{lang === 'ro' ? 'Reîncearcă' : 'Retry'}</Button>
+          </div>
+        ) : !catalog ? (
+          <p role="status" className="text-sm text-fg-3">{lang === 'ro' ? 'Se încarcă serviciile...' : 'Loading services...'}</p>
+        ) : results.length > 0 ? (
           <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {results.map((s) => (
               <li key={s.id}>
@@ -313,6 +348,7 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
           <Field id="f-name" label={t.form.name} error={errors.name}>
             <Input
               id="f-name"
+              maxLength={100}
               value={form.name}
               onChange={(e) => set('name', e.target.value)}
               invalid={Boolean(errors.name)}
@@ -324,6 +360,7 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
           <Field id="f-plan" label={t.form.plan} optional={t.form.optional}>
             <Input
               id="f-plan"
+              maxLength={100}
               value={form.plan}
               onChange={(e) => set('plan', e.target.value)}
               placeholder={t.form.planPlaceholder}
@@ -424,6 +461,7 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
         <Field id="f-payment" label={t.form.paymentMethod} optional={t.form.optional}>
           <Input
             id="f-payment"
+            maxLength={100}
             value={form.paymentMethod}
             onChange={(e) => set('paymentMethod', e.target.value)}
             placeholder={t.form.paymentPlaceholder}
@@ -457,6 +495,7 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
         <Field id="f-notes" label={t.form.notes} optional={t.form.optional}>
           <Textarea
             id="f-notes"
+            maxLength={2000}
             value={form.notes}
             onChange={(e) => set('notes', e.target.value)}
             rows={3}
@@ -464,12 +503,13 @@ function SubscriptionForm({ sub, onDone }: { sub?: Subscription; onDone: () => v
         </Field>
       </div>
 
+      {submitError && <p role="alert" className="px-5 py-2 text-sm text-bad-text">{submitError}</p>}
       <div className="sticky bottom-0 flex justify-end gap-2 border-t border-line bg-surface px-5 py-4">
-        <Button variant="secondary" onClick={onDone}>
+        <Button variant="secondary" disabled={busy} onClick={onDone}>
           {t.common.cancel}
         </Button>
-        <Button type="submit" variant="primary">
-          {sub ? t.form.submitEdit : t.form.submitAdd}
+        <Button type="submit" variant="primary" disabled={busy}>
+          {busy ? (lang === 'ro' ? 'Se salvează...' : 'Saving...') : sub ? t.form.submitEdit : t.form.submitAdd}
         </Button>
       </div>
     </form>

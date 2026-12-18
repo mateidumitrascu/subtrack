@@ -34,17 +34,24 @@ export function RecommendationCard({ rec, compact }: { rec: Recommendation; comp
   const apply = useStore((s) => s.applyRecommendation)
   const dismiss = useStore((s) => s.dismissRecommendation)
   const restore = useStore((s) => s.restoreSubscription)
+  const busy = useStore((s) => s.mutationPending)
   const toast = useUI((s) => s.toast)
   const KindIcon = KIND_ICON[rec.kind]
 
-  const onApply = () => {
+  const onApply = async () => {
     const before = structuredClone(rec.sub)
-    apply(rec)
-    toast({
-      message: t.savings.applied(rec.sub.name),
-      tone: 'good',
-      action: { label: t.common.undo, run: () => restore(before) },
-    })
+    try {
+      await apply(rec)
+      toast({
+        message: t.savings.applied(rec.sub.name),
+        tone: 'good',
+        action: { label: t.common.undo, run: () => {
+          void restore(before).catch((error: unknown) => toast({ message: String(error) }))
+        } },
+      })
+    } catch (error) {
+      toast({ message: String(error) })
+    }
   }
 
   return (
@@ -76,7 +83,7 @@ export function RecommendationCard({ rec, compact }: { rec: Recommendation; comp
           <Button size="sm" variant="ghost" onClick={() => dismiss(rec.id)}>
             {t.savings.dismiss}
           </Button>
-          <Button size="sm" variant="primary" onClick={onApply}>
+          <Button size="sm" variant="primary" disabled={busy} onClick={onApply}>
             {text.action}
           </Button>
         </div>
