@@ -42,6 +42,8 @@ Every `/api/subscriptions` and `/api/notifications` request needs the user's Sup
 | GET | `/api/notifications` | `{ notifications, unreadCount }`, newest first (max 100). `?unread=true` for unread only |
 | PATCH | `/api/notifications/{id}/read` | the updated notification, or 404 |
 | PATCH | `/api/notifications/read-all` | `{ updated }` |
+| GET | `/api/notifications/preferences` | `NotificationPreferences` (below) |
+| PUT | `/api/notifications/preferences` | the saved `NotificationPreferences`. Every field is required; a 400 says which one is wrong |
 
 A notification:
 
@@ -59,6 +61,28 @@ A notification:
 }
 ```
 
+`data` depends on `kind`:
+
+| kind | `subscription` | `dueDate` | `data` |
+|---|---|---|---|
+| `renewal` | yes | payment date | `{ amount, currency }` |
+| `trial` | yes | trial end (first payment) | `{ amount, currency }`: what will be charged |
+| `price` | yes | date the new price applies | `{ oldAmount, newAmount, changePercent, currency }` |
+| `budget` | `null` | `null` | `{ budget, monthlyCost, currency }` (same rule as `/api/analytics/budget`) |
+
+Preferences:
+
+```json
+{
+  "defaultReminderDays": 3,
+  "types": { "renewal": true, "trial": true, "price": true, "budget": true },
+  "channels": { "email": true, "push": false, "digest": true }
+}
+```
+
+`defaultReminderDays` (1, 3 or 7) is used for new subscriptions; each subscription keeps its own
+`reminderDays`, changed with `PATCH /api/subscriptions/{id}`. A type that is switched off is simply not created.
+
 ## Background jobs
 
 `src/scheduler.ts` runs the jobs every hour and once at startup.
@@ -66,8 +90,14 @@ A notification:
 
 | Job | What it does |
 |---|---|
-| `renewal-reminders` | Creates a `renewal` notification `reminder_days` (1, 3 or 7) before each payment of an active subscription |
+| `renewal-reminders` | A `renewal` notification `reminder_days` (1, 3 or 7) before each payment of an active subscription |
+| `trial-reminders` | A `trial` notification `reminder_days` before a trial ends |
+| `price-change-alerts` | A `price` notification 7 days before a provider price change (or right away if it was recorded late, up to 30 days back). Plan switches made by the user are not included |
+| `budget-alerts` | A `budget` notification, at most once per calendar month, when the monthly cost is over `monthly_budget` |
+
+The logic of each job is a SQL function (`generate_*_notifications`) in `supabase/migrations`;
+`src/jobs/notificationJobs.ts` lists them. A user who switched a type off is skipped.
 
 Jobs never create the same notification twice: each one has a `dedup_key`
-(e.g. `renewal:<subscription id>:2026-11-20`) that is unique per user in the
+(e.g. `renewal:<subscription id>:2026-11-20`, `budget:2026-12`) that is unique per user in the
 database. Running a job again, or twice at the same time, is always safe.
