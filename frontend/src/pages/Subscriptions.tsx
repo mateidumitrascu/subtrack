@@ -28,20 +28,33 @@ const normalize = (s: string) =>
 
 export function Subscriptions() {
   const f = useFormat()
-  const { t } = f
+  const { t, lang } = f
+  const ro = lang === 'ro'
   const today = useToday()
   const navigate = useNavigate()
   const subs = useStore((s) => s.subscriptions)
   const { baseCurrency: base, rates } = useStore((s) => s.settings)
   const resetDemo = useStore((s) => s.resetDemo)
+  const busy = useStore((s) => s.mutationPending)
+  const toast = useUI((s) => s.toast)
   const openAdd = useUI((s) => s.openAdd)
   const [params, setParams] = useSearchParams()
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<'all' | CategoryId>('all')
   const [sort, setSort] = useState<SortKey>('next')
+  const [order, setOrder] = useState<'asc' | 'desc'>('asc')
+  const [view, setView] = useState<'table' | 'cards'>('table')
+  const [minCost, setMinCost] = useState('')
+  const [maxCost, setMaxCost] = useState('')
+  const min = minCost === '' ? undefined : Number(minCost)
+  const max = maxCost === '' ? undefined : Number(maxCost)
+  const invalidRange = (min !== undefined && (!Number.isFinite(min) || min < 0))
+    || (max !== undefined && (!Number.isFinite(max) || max < 0))
+    || (min !== undefined && max !== undefined && min > max)
   useDocumentTitle(t.subs.title)
 
-  const status = (params.get('status') as StatusFilter | null) ?? 'all'
+  const rawStatus = params.get('status')
+  const status: StatusFilter = rawStatus === 'active' || rawStatus === 'trial' || rawStatus === 'paused' || rawStatus === 'cancelled' ? rawStatus : 'all'
   const setStatus = (v: StatusFilter) => {
     const next = new URLSearchParams(params)
     if (v === 'all') next.delete('status')
@@ -72,14 +85,15 @@ export function Subscriptions() {
         (r) =>
           !q || normalize(r.sub.name).includes(q) || normalize(r.sub.plan ?? '').includes(q),
       )
+      .filter((r) => !invalidRange && (min === undefined || r.monthly >= min) && (max === undefined || r.monthly <= max))
       .sort((a, b) => {
-        if (sort === 'name') return a.sub.name.localeCompare(b.sub.name)
-        if (sort === 'cost') return b.monthly - a.monthly
-        const at = a.next?.getTime() ?? Infinity
-        const bt = b.next?.getTime() ?? Infinity
-        return at - bt || a.sub.name.localeCompare(b.sub.name)
+        const direction = order === 'asc' ? 1 : -1
+        if (sort === 'name') return a.sub.name.localeCompare(b.sub.name) * direction
+        if (sort === 'cost') return (a.monthly - b.monthly) * direction || a.sub.name.localeCompare(b.sub.name)
+        if (!a.next || !b.next) return a.next ? -1 : b.next ? 1 : a.sub.name.localeCompare(b.sub.name)
+        return (a.next.getTime() - b.next.getTime()) * direction || a.sub.name.localeCompare(b.sub.name)
       })
-  }, [subs, today, base, rates, status, category, query, sort])
+  }, [subs, today, base, rates, status, category, query, sort, order, min, max, invalidRange])
 
   const tot = useMemo(() => totals(subs, today, base, rates), [subs, today, base, rates])
 
@@ -97,7 +111,7 @@ export function Subscriptions() {
                 <Button variant="primary" onClick={openAdd}>
                   {t.common.add}
                 </Button>
-                <Button variant="secondary" onClick={resetDemo}>
+                <Button variant="secondary" disabled={busy} onClick={() => { void resetDemo().catch((error: unknown) => toast({ message: String(error) })) }}>
                   {t.subs.loadDemo}
                 </Button>
               </>
@@ -108,13 +122,14 @@ export function Subscriptions() {
     )
   }
 
-  const filtersActive = status !== 'all' || category !== 'all' || query !== ''
+  const filtersActive = status !== 'all' || category !== 'all' || query !== '' || minCost !== '' || maxCost !== ''
 
   return (
     <>
       <PageHeader
         title={t.subs.title}
         description={t.subs.subtitle(tot.active, f.baseMoney(tot.monthly))}
+        actions={<Button variant="primary" onClick={openAdd}>{t.common.add}</Button>}
       />
 
       {/* Filters: one row above the content they scope. */}
@@ -169,7 +184,11 @@ export function Subscriptions() {
           <Select
             aria-label={t.subs.sortLabel}
             value={sort}
-            onChange={(e) => setSort(e.target.value as SortKey)}
+            onChange={(e) => {
+              const value = e.target.value as SortKey
+              setSort(value)
+              setOrder(value === 'cost' ? 'desc' : 'asc')
+            }}
             className="lg:w-48"
           >
             <option value="next">{t.subs.sortNext}</option>
@@ -178,6 +197,29 @@ export function Subscriptions() {
           </Select>
         </div>
       </div>
+
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1 text-xs text-fg-2">
+          {ro ? 'Cost lunar minim' : 'Minimum monthly cost'} ({base})
+          <Input type="number" min="0" step="0.01" value={minCost} onChange={(e) => setMinCost(e.target.value)} className="w-36" />
+        </label>
+        <label className="flex flex-col gap-1 text-xs text-fg-2">
+          {ro ? 'Cost lunar maxim' : 'Maximum monthly cost'} ({base})
+          <Input type="number" min="0" step="0.01" value={maxCost} onChange={(e) => setMaxCost(e.target.value)} className="w-36" />
+        </label>
+        <Select value={order} aria-label={ro ? 'Ordinea sortării' : 'Sort order'} onChange={(e) => setOrder(e.target.value === 'desc' ? 'desc' : 'asc')} className="w-36">
+          <option value="asc">{ro ? 'Crescător' : 'Ascending'}</option>
+          <option value="desc">{ro ? 'Descrescător' : 'Descending'}</option>
+        </Select>
+        <div className="ml-auto">
+          <Segmented<'table' | 'cards'> label={ro ? 'Vizualizare' : 'View'} value={view} onChange={setView} options={[
+            { value: 'table', label: ro ? 'Tabel' : 'Table' },
+            { value: 'cards', label: ro ? 'Carduri' : 'Cards' },
+          ]} />
+        </div>
+      </div>
+      {invalidRange && <p role="alert" className="mb-3 text-sm text-bad-text">{ro ? 'Intervalul de cost este invalid.' : 'Invalid cost range.'}</p>}
+      <p className="mb-3 text-sm text-fg-3" aria-live="polite">{rows.length} / {subs.length} {ro ? 'abonamente' : 'subscriptions'}</p>
 
       <Card className="overflow-hidden">
         {rows.length === 0 ? (
@@ -193,6 +235,8 @@ export function Subscriptions() {
                     setQuery('')
                     setCategory('all')
                     setStatus('all')
+                    setMinCost('')
+                    setMaxCost('')
                   }}
                 >
                   {t.subs.clearFilters}
@@ -200,6 +244,25 @@ export function Subscriptions() {
               )
             }
           />
+        ) : view === 'cards' ? (
+          <ul className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
+            {rows.map((r) => (
+              <li key={r.sub.id}>
+                <Link to={`/app/subscriptions/${r.sub.id}`} className="block h-full rounded-xl border border-line p-4 transition-colors hover:bg-surface-2">
+                  <div className="mb-4 flex items-center gap-3">
+                    <ServiceLogo serviceId={r.sub.serviceId} name={r.sub.name} size={40} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-fg">{r.sub.name}</p>
+                      <p className="truncate text-xs text-fg-3">{r.sub.plan ?? t.category[r.sub.category]}</p>
+                    </div>
+                    <StatusBadge status={r.status} showActive />
+                  </div>
+                  <p className="text-xl font-semibold tabular">{f.money(r.terms.price, r.sub.currency)}<span className="text-sm font-normal text-fg-3">/{t.per[r.terms.cycle]}</span></p>
+                  <div className="mt-4 flex flex-wrap justify-between gap-2 text-sm"><CategoryLabel category={r.sub.category} /><NextCell row={r} compact /></div>
+                </Link>
+              </li>
+            ))}
+          </ul>
         ) : (
           <>
             {/* Desktop table */}

@@ -3,6 +3,7 @@ import { useAuth } from '../../store/auth'
 import { useI18n } from '../../i18n'
 import { SubscriptionSheet } from '../SubscriptionForm'
 import { ProfileGate } from './ProfileGate'
+import { SubscriptionDataGate } from '../subscriptions/SubscriptionDataGate'
 
 export function ProtectedRoute() {
   const session = useAuth((s) => s.session)
@@ -47,8 +48,10 @@ export function ProtectedRoute() {
       userId={session.user.id}
       email={session.user.email ?? ''}
     >
-      <Outlet />
-      <SubscriptionSheet />
+      <SubscriptionDataGate userId={session.user.id}>
+        <Outlet />
+        <SubscriptionSheet />
+      </SubscriptionDataGate>
     </ProfileGate>
   )
 }

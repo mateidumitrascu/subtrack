@@ -1,3 +1,4 @@
+import { useUI } from '../store/ui'
 import { CalendarBlank, CaretRight, Hourglass, PiggyBank, Stack } from '@phosphor-icons/react'
 import { addDays } from 'date-fns'
 import { useMemo, type ReactNode } from 'react'
@@ -411,13 +412,15 @@ function StatTile({
 function EmptyStateForNoData() {
   const f = useFormat()
   const resetDemo = useStore((s) => s.resetDemo)
+  const busy = useStore((s) => s.mutationPending)
+  const toast = useUI((s) => s.toast)
   return (
     <EmptyState
       icon={<Stack size={22} weight="bold" />}
       title={f.t.subs.emptyTitle}
       body={f.t.subs.emptyBody}
       actions={
-        <Button variant="primary" onClick={resetDemo}>
+        <Button variant="primary" disabled={busy} onClick={() => { void resetDemo().catch((error: unknown) => toast({ message: String(error) })) }}>
           {f.t.subs.loadDemo}
         </Button>
       }
