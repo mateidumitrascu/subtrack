@@ -3,16 +3,15 @@ import { CalendarBlank, CaretRight, Hourglass, PiggyBank, Stack } from '@phospho
 import { addDays } from 'date-fns'
 import { useMemo, type ReactNode } from 'react'
 import { Link } from 'react-router'
-import { categoryColor, SegmentedBar, Sparkline } from '../components/charts/Mini'
+import { Sparkline } from '../components/charts/Mini'
 import { RecommendationText } from '../components/RecommendationText'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { DeltaBadge } from '../components/ui/Badge'
 import { Card, CardHeader, PageHeader } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
-import { useDocumentTitle, useFormat, useRecommendations, useToday } from '../hooks'
+import { useDocumentTitle, useFormat, useToday } from '../hooks'
 import { capitalize, formatDate } from '../i18n'
-import { categoryBreakdown, monthSeries, priceChanges, totals } from '@subtrack/shared/analytics'
 import { cn } from '../lib/cn'
 import { fromISO } from '@subtrack/shared/dates'
 import {
@@ -23,8 +22,28 @@ import {
   priceAt,
   segmentAt,
 } from '@subtrack/shared/schedule'
-import { CATEGORIES, type Charge, type Subscription } from '@subtrack/shared/types'
+import type { Charge, Subscription } from '@subtrack/shared/types'
 import { useStore } from '../store/store'
+import { BudgetCard } from '../components/analytics/BudgetCard'
+import { MonthComparisonCard } from '../components/analytics/MonthComparisonCard'
+import { CategoryDonutCard } from '../components/analytics/CategoryDonutCard'
+import { EfficiencyCard } from '../components/analytics/EfficiencyCard'
+import { AnalyticsError } from '../components/analytics/AnalyticsStatus'
+import {
+  getMonthly,
+  getOverview,
+  getPriceChanges,
+  getRecommendations,
+  type ApiRecommendation,
+} from '../lib/api/analytics'
+import { useAnalytics } from '../lib/api/useAnalytics'
+import type { Recommendation } from '@subtrack/shared/recommendations'
+
+/** The API sends dates as yyyy-MM-dd strings; the shared components expect Date. */
+const toRecommendation = (r: ApiRecommendation): Recommendation => ({
+  ...r,
+  date: r.date ? fromISO(r.date) : undefined,
+})
 
 export function Dashboard() {
   const f = useFormat()
@@ -32,20 +51,17 @@ export function Dashboard() {
   const today = useToday()
   const subs = useStore((s) => s.subscriptions)
   const { baseCurrency: base, rates } = useStore((s) => s.settings)
-  const { recs, potential } = useRecommendations()
+  const dismissedIds = useStore((s) => s.dismissedRecIds)
   useDocumentTitle(t.dashboard.title)
 
+  // FE4: headline numbers, trend, tips and price changes come from the BE4 API.
+  const overview = useAnalytics(getOverview)
+  const monthly = useAnalytics((signal) => getMonthly(12, signal))
+  const recsApi = useAnalytics(getRecommendations)
+  const pricesApi = useAnalytics(getPriceChanges)
+
   const data = useMemo(() => {
-    const tot = totals(subs, today, base, rates)
     const upcoming = chargesBetween(subs, today, addDays(today, 14), base, rates)
-    const series = monthSeries(subs, today, base, rates, 12)
-    // Fixed category order keeps neighbouring colors on validated pairs (and color follows the entity).
-    const categories = categoryBreakdown(subs, today, base, rates).sort(
-      (a, b) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category),
-    )
-    const changes = priceChanges(subs, base, rates).filter(
-      (c) => c.date >= addDays(today, -365),
-    )
     const trials = subs
       .filter((s) => effectiveStatus(s, today) === 'trial' && s.trialEndsAt)
       .sort((a, b) => a.trialEndsAt!.localeCompare(b.trialEndsAt!))
@@ -53,10 +69,22 @@ export function Dashboard() {
       .map((s) => ({ s, d: effectiveStatus(s, today) !== 'cancelled' ? nextCharge(s, today) : undefined }))
       .filter((x): x is { s: Subscription; d: Date } => Boolean(x.d))
       .sort((a, b) => a.d.getTime() - b.d.getTime())[0]
-    return { tot, upcoming, series, categories, changes, trials, next }
+    return { upcoming, trials, next }
   }, [subs, today, base, rates])
 
-  const { tot, upcoming, series, categories, changes, trials, next } = data
+  const { upcoming, trials, next } = data
+
+  const ov = overview.data
+  const cur = ov?.currency ?? base
+  const series = monthly.data?.months ?? []
+  const recs = (recsApi.data?.recommendations ?? [])
+    .filter((r) => !dismissedIds.includes(r.id))
+    .map(toRecommendation)
+  const yearAgo = addDays(today, -365)
+  const changes = (pricesApi.data?.changes ?? [])
+    .map((c) => ({ ...c, when: fromISO(c.date) }))
+    .filter((c) => c.when >= yearAgo)
+    .sort((a, b) => b.when.getTime() - a.when.getTime())
 
   if (subs.length === 0) {
     return (
@@ -81,30 +109,44 @@ export function Dashboard() {
       {/* Headline numbers */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Card className="flex flex-col justify-between gap-6 p-5 sm:p-6 lg:col-span-7">
+          {overview.error && !ov ? (
+            <AnalyticsError message={overview.error} onRetry={overview.reload} />
+          ) : (
+            <div>
+              <p className="text-sm font-medium text-fg-2">{t.dashboard.monthlySpend}</p>
+              {!ov ? (
+                <span className="mt-3 block h-14 w-56 animate-pulse rounded-lg bg-surface-2" />
+              ) : (
+                <>
+                  <p className="mt-2 text-5xl font-semibold tracking-tight text-fg md:text-[56px] md:leading-none">
+                    {f.money(ov.monthlyCost, cur, { decimals: 0 })}
+                  </p>
+                  <p className="mt-3 text-sm text-fg-2">
+                    {t.dashboard.yearly(f.money(ov.yearlyCost, cur, { decimals: 0 }))}
+                    <span className="text-fg-3"> · </span>
+                    {t.dashboard.activeCount(ov.activeSubscriptions)}
+                  </p>
+                  {ov.extraMonthlyAfterTrials > 0 && (
+                    <p className="mt-1 text-[13px] text-warn-text">
+                      {t.dashboard.afterTrials(f.money(ov.extraMonthlyAfterTrials, cur, { decimals: 0 }))}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           <div>
-            <p className="text-sm font-medium text-fg-2">{t.dashboard.monthlySpend}</p>
-            <p className="mt-2 text-5xl font-semibold tracking-tight text-fg md:text-[56px] md:leading-none">
-              {f.baseMoney(tot.monthly, { decimals: 0 })}
-            </p>
-            <p className="mt-3 text-sm text-fg-2">
-              {t.dashboard.yearly(f.baseMoney(tot.yearly, { decimals: 0 }))}
-              <span className="text-fg-3"> · </span>
-              {t.dashboard.activeCount(tot.active)}
-            </p>
-            {tot.afterTrials > 0 && (
-              <p className="mt-1 text-[13px] text-warn-text">
-                {t.dashboard.afterTrials(f.baseMoney(tot.afterTrials, { decimals: 0 }))}
-              </p>
+            {series.length > 0 ? (
+              <Sparkline
+                height={72}
+                values={series.map((m) => m.total)}
+                ariaLabel={`${t.dashboard.trend}: ${series
+                  .map((m) => f.money(m.total, monthly.data!.currency, { decimals: 0 }))
+                  .join(', ')}`}
+              />
+            ) : (
+              <span className="block h-[72px] animate-pulse rounded-lg bg-surface-2" />
             )}
-          </div>
-          <div>
-            <Sparkline
-              height={72}
-              values={series.map((b) => b.paid + b.scheduled)}
-              ariaLabel={`${t.dashboard.trend}: ${series
-                .map((b) => f.baseMoney(b.paid + b.scheduled, { decimals: 0 }))
-                .join(', ')}`}
-            />
             <div className="mt-1 flex justify-between text-xs text-fg-3">
               <span>{t.dashboard.trend}</span>
               <Link to="/app/statistics" className="font-medium text-accent hover:underline">
@@ -132,8 +174,10 @@ export function Dashboard() {
             to="/app/savings"
             icon={<PiggyBank size={20} weight="bold" aria-hidden />}
             label={t.dashboard.savings}
-            value={t.dashboard.upTo(f.baseMoney(potential, { decimals: 0 }))}
-            hint={`${t.dashboard.savingsHint(recs.length)}`}
+            value={
+              ov ? t.dashboard.upTo(f.money(ov.potentialMonthlySavings, cur, { decimals: 0 })) : '...'
+            }
+            hint={recsApi.data ? t.dashboard.savingsHint(recs.length) : undefined}
           />
           <StatTile
             to="/app/subscriptions?status=trial"
@@ -143,6 +187,13 @@ export function Dashboard() {
             hint={t.dashboard.trialsHint(trials.length)}
           />
         </div>
+      </div>
+
+      {/* FE4: budget (cerinta 6), month comparison (cerinta 5) and efficiency score, from the BE4 API */}
+      <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <BudgetCard />
+        <MonthComparisonCard />
+        <EfficiencyCard />
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -216,43 +267,8 @@ export function Dashboard() {
         </Card>
 
         <div className="flex flex-col gap-4 lg:col-span-5">
-          {/* Category split */}
-          <Card aria-labelledby="dash-cats">
-            <CardHeader
-              id="dash-cats"
-              title={t.dashboard.byCategory}
-              description={t.dashboard.byCategoryHint}
-            />
-            <div className="px-5 pt-4 pb-5">
-              <SegmentedBar
-                ariaLabel={categories
-                  .map((c) => `${t.category[c.category]} ${f.pct(c.share)}`)
-                  .join(', ')}
-                parts={categories.map((c) => ({
-                  key: c.category,
-                  value: c.monthly,
-                  color: categoryColor(c.category),
-                  label: `${t.category[c.category]}: ${f.baseMoney(c.monthly)}`,
-                }))}
-              />
-              <ul className="mt-4 grid grid-cols-1 gap-2">
-                {categories.map((c) => (
-                  <li key={c.category} className="flex items-center gap-2.5 text-sm">
-                    <span
-                      aria-hidden
-                      className="h-2.5 w-2.5 shrink-0 rounded-[3px]"
-                      style={{ background: categoryColor(c.category) }}
-                    />
-                    <span className="min-w-0 flex-1 truncate text-fg-2">{t.category[c.category]}</span>
-                    <span className="text-fg-3 tabular">{f.pct(c.share)}</span>
-                    <span className="w-24 text-right font-medium text-fg tabular">
-                      {f.baseMoney(c.monthly)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </Card>
+          {/* Category split: FE4 cerinta 4, donut chart from the BE4 API */}
+          <CategoryDonutCard />
 
           {/* Trials */}
           <Card aria-labelledby="dash-trials">
@@ -309,7 +325,7 @@ export function Dashboard() {
           ) : (
             <ul className="px-3 pt-2 pb-3">
               {changes.slice(0, 4).map((c) => (
-                <li key={`${c.sub.id}-${c.date.getTime()}`}>
+                <li key={`${c.sub.id}-${c.date}`}>
                   <Link
                     to={`/app/subscriptions/${c.sub.id}`}
                     className="flex items-center gap-3 rounded-[10px] px-2 py-2 transition-colors hover:bg-surface-2"
@@ -318,8 +334,8 @@ export function Dashboard() {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium text-fg">{c.sub.name}</span>
                       <span className="block text-[13px] text-fg-3 tabular">
-                        {f.money(c.from, c.sub.currency)} → {f.money(c.to, c.sub.currency)}
-                        <span> · {c.date > today ? t.prices.effective(f.short(c.date)) : f.short(c.date)}</span>
+                        {f.money(c.from, c.priceCurrency)} → {f.money(c.to, c.priceCurrency)}
+                        <span> · {c.when > today ? t.prices.effective(f.short(c.when)) : f.short(c.when)}</span>
                       </span>
                     </span>
                     <DeltaBadge pct={c.pct} />
@@ -359,7 +375,7 @@ export function Dashboard() {
                         <RecommendationText rec={r} part="title" />
                       </span>
                       <span className="shrink-0 text-right text-sm font-medium text-good-text tabular">
-                        {f.baseMoney(r.monthlySavings, { decimals: 0 })}
+                        {f.money(r.monthlySavings, cur, { decimals: 0 })}
                         <span className="block text-xs font-normal text-fg-3">{t.common.perMonth}</span>
                       </span>
                     </Link>

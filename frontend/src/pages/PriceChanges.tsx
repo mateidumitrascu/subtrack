@@ -1,47 +1,88 @@
+// FE4 - cerinta 7: subscriptions whose price went up (and down), with the
+// yearly impact and the price history chart.
+// Data: GET /api/analytics/price-changes (BE4).
+
 import { Info, TrendUp } from '@phosphor-icons/react'
 import { subYears } from 'date-fns'
 import { useMemo, useState } from 'react'
+import { AnalyticsError, AnalyticsLoading } from '../components/analytics/AnalyticsStatus'
 import { PriceChart } from '../components/charts/PriceChart'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { Badge, DeltaBadge } from '../components/ui/Badge'
 import { Card, CardHeader, PageHeader } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Select } from '../components/ui/Field'
+import { Segmented } from '../components/ui/Segmented'
 import { useDocumentTitle, useFormat, useToday } from '../hooks'
 import { formatDate } from '../i18n'
-import { priceChanges } from '@subtrack/shared/analytics'
+import { getPriceChanges } from '../lib/api/analytics'
+import { useAnalytics } from '../lib/api/useAnalytics'
 import { cn } from '../lib/cn'
 import { fromISO } from '@subtrack/shared/dates'
 import { formatCompact } from '@subtrack/shared/money'
-import { useStore } from '../store/store'
+
+type Show = 'all' | 'increase' | 'decrease'
 
 export function PriceChanges() {
   const f = useFormat()
   const { t, lang } = f
+  const ro = lang === 'ro'
   const today = useToday()
-  const subs = useStore((s) => s.subscriptions)
-  const { baseCurrency: base, rates } = useStore((s) => s.settings)
+  const { data, loading, error, reload } = useAnalytics(getPriceChanges)
+  const [show, setShow] = useState<Show>('increase')
+  const [selectedId, setSelectedId] = useState<string>()
   useDocumentTitle(t.prices.title)
 
-  const changes = useMemo(() => priceChanges(subs, base, rates), [subs, base, rates])
+  const changes = useMemo(
+    () => (data?.changes ?? []).map((c) => ({ ...c, when: fromISO(c.date) })),
+    [data],
+  )
+  const visible = show === 'all' ? changes : changes.filter((c) => c.direction === show)
+
+  // Every subscription with a price change, once, for the history chart.
   const tracked = useMemo(
     () =>
-      [...subs]
-        .filter((s) => s.priceHistory.length > 1)
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [subs],
+      [...new Map(changes.map((c) => [c.sub.id, c.sub])).values()].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    [changes],
   )
-  const [selectedId, setSelectedId] = useState<string | undefined>(
-    () => changes[0]?.sub.id ?? tracked[0]?.id,
-  )
-  const selected = subs.find((s) => s.id === selectedId) ?? tracked[0]
+  const selected =
+    tracked.find((s) => s.id === selectedId) ??
+    tracked.find((s) => s.id === visible[0]?.sub.id) ??
+    tracked[0]
 
+  // KPI tiles: price increases of the last 12 months.
   const yearAgo = subYears(today, 1)
-  const recentIncreases = changes.filter((c) => c.pct > 0 && c.date >= yearAgo)
-  const impact = recentIncreases.reduce((s, c) => s + c.yearlyImpact, 0)
+  const recentIncreases = changes.filter(
+    (c) => c.direction === 'increase' && c.when >= yearAgo && c.when <= today,
+  )
+  const impact = recentIncreases.reduce((sum, c) => sum + c.yearlyImpact, 0)
   const avgPct = recentIncreases.length
-    ? recentIncreases.reduce((s, c) => s + c.pct, 0) / recentIncreases.length
+    ? recentIncreases.reduce((sum, c) => sum + c.pct, 0) / recentIncreases.length
     : 0
+  const money = (n: number) => f.money(n, data?.currency ?? f.base, { sign: true, decimals: 0 })
+
+  if (loading && !data) {
+    return (
+      <>
+        <PageHeader title={t.prices.title} description={t.prices.subtitle} />
+        <Card>
+          <AnalyticsLoading lines={4} />
+        </Card>
+      </>
+    )
+  }
+  if (error && !data) {
+    return (
+      <>
+        <PageHeader title={t.prices.title} description={t.prices.subtitle} />
+        <Card>
+          <AnalyticsError message={error} onRetry={reload} />
+        </Card>
+      </>
+    )
+  }
 
   return (
     <>
@@ -54,8 +95,8 @@ export function PriceChanges() {
         </Card>
         <Card className="p-5">
           <p className="text-sm font-medium text-fg-2">{t.prices.impact}</p>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-fg">
-            {f.baseMoney(impact, { sign: true, decimals: 0 })}
+          <p className={cn('mt-2 text-2xl font-semibold tracking-tight', impact > 0 ? 'text-bad-text' : 'text-fg')}>
+            {money(impact)}
           </p>
           <p className="mt-1 text-[13px] text-fg-3">{t.prices.impactHint}</p>
         </Card>
@@ -73,6 +114,7 @@ export function PriceChanges() {
         </Card>
       ) : (
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-5">
+          {/* Price history of one subscription */}
           <Card className="self-start lg:col-span-3" aria-labelledby="prices-chart">
             <CardHeader
               id="prices-chart"
@@ -121,47 +163,76 @@ export function PriceChanges() {
             )}
           </Card>
 
+          {/* List of changes, filtered */}
           <Card className="lg:col-span-2" aria-labelledby="prices-all">
-            <CardHeader id="prices-all" title={t.prices.all} />
-            <ul className="px-3 pt-2 pb-3">
-              {changes.map((c) => {
-                const upcoming = c.date > today
-                const isSelected = c.sub.id === selected?.id
-                return (
-                  <li key={`${c.sub.id}-${c.date.getTime()}`}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(c.sub.id)}
-                      aria-pressed={isSelected}
-                      className={cn(
-                        'flex w-full items-center gap-3 rounded-[10px] px-2 py-2.5 text-left transition-colors hover:bg-surface-2',
-                        isSelected && 'bg-surface-2',
-                      )}
-                    >
-                      <ServiceLogo serviceId={c.sub.serviceId} name={c.sub.name} size={34} />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="truncate text-sm font-medium text-fg">{c.sub.name}</span>
-                          {upcoming && <Badge tone="accent">{t.prices.upcoming}</Badge>}
+            <CardHeader
+              id="prices-all"
+              title={t.prices.all}
+              action={
+                <Segmented<Show>
+                  label={ro ? 'Arată' : 'Show'}
+                  size="sm"
+                  value={show}
+                  onChange={setShow}
+                  options={[
+                    { value: 'increase', label: ro ? 'Scumpiri' : 'Increases' },
+                    { value: 'decrease', label: ro ? 'Ieftiniri' : 'Decreases' },
+                    { value: 'all', label: ro ? 'Toate' : 'All' },
+                  ]}
+                />
+              }
+            />
+            {visible.length === 0 ? (
+              <p className="px-5 pt-4 pb-5 text-sm text-fg-3">
+                {show === 'increase'
+                  ? ro
+                    ? 'Niciun abonament nu s-a scumpit.'
+                    : 'No subscription got more expensive.'
+                  : ro
+                    ? 'Niciun abonament nu s-a ieftinit.'
+                    : 'No subscription got cheaper.'}
+              </p>
+            ) : (
+              <ul className="px-3 pt-2 pb-3">
+                {visible.map((c) => {
+                  const upcoming = c.when > today
+                  const isSelected = c.sub.id === selected?.id
+                  return (
+                    <li key={`${c.sub.id}-${c.date}`}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(c.sub.id)}
+                        aria-pressed={isSelected}
+                        className={cn(
+                          'flex w-full items-center gap-3 rounded-[10px] px-2 py-2.5 text-left transition-colors hover:bg-surface-2',
+                          isSelected && 'bg-surface-2',
+                        )}
+                      >
+                        <ServiceLogo serviceId={c.sub.serviceId} name={c.sub.name} size={34} />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2">
+                            <span className="truncate text-sm font-medium text-fg">{c.sub.name}</span>
+                            {upcoming && <Badge tone="accent">{t.prices.upcoming}</Badge>}
+                          </span>
+                          <span className="block text-[13px] text-fg-3 tabular">
+                            {f.money(c.from, c.priceCurrency)} → {f.money(c.to, c.priceCurrency)}
+                          </span>
+                          <span className="block text-xs text-fg-3">
+                            {upcoming ? t.prices.effective(f.short(c.when)) : f.long(c.when)}
+                          </span>
                         </span>
-                        <span className="block text-[13px] text-fg-3 tabular">
-                          {f.money(c.from, c.sub.currency)} → {f.money(c.to, c.sub.currency)}
+                        <span className="flex flex-col items-end gap-1">
+                          <DeltaBadge pct={c.pct} />
+                          <span className="text-xs whitespace-nowrap text-fg-3 tabular">
+                            {t.prices.perYear(money(c.yearlyImpact))}
+                          </span>
                         </span>
-                        <span className="block text-xs text-fg-3">
-                          {upcoming ? t.prices.effective(f.short(c.date)) : f.long(c.date)}
-                        </span>
-                      </span>
-                      <span className="flex flex-col items-end gap-1">
-                        <DeltaBadge pct={c.pct} />
-                        <span className="text-xs whitespace-nowrap text-fg-3 tabular">
-                          {t.prices.perYear(f.baseMoney(c.yearlyImpact, { sign: true, decimals: 0 }))}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
           </Card>
         </div>
       )}
