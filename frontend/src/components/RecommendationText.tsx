@@ -23,7 +23,13 @@ export function useRecommendationText(rec: Recommendation) {
     }
     case 'duplicate': {
       const keep = rec.keep?.name ?? ''
-      title = t.savings.duplicateTitle(t.savings.group[rec.group ?? 'music'], keep, sub.name)
+      // BE4 also finds duplicates outside the catalog groups: then there is no group.
+      const group = rec.group
+        ? t.savings.group[rec.group]
+        : f.lang === 'ro'
+          ? 'servicii similare'
+          : 'similar'
+      title = t.savings.duplicateTitle(group, keep, sub.name)
       body = t.savings.duplicateBody(keep, sub.name)
       break
     }

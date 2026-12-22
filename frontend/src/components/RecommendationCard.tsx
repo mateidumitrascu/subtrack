@@ -27,7 +27,16 @@ const KIND_ICON: Record<RecKind, Icon> = {
   downgrade: ArrowDown,
 }
 
-export function RecommendationCard({ rec, compact }: { rec: Recommendation; compact?: boolean }) {
+export function RecommendationCard({
+  rec,
+  compact,
+  source,
+}: {
+  rec: Recommendation
+  compact?: boolean
+  /** BE4: 'user_entered_same_plan' marks a tip built from a price the user typed in. */
+  source?: 'rule_based' | 'user_entered_same_plan'
+}) {
   const f = useFormat()
   const { t } = f
   const text = useRecommendationText(rec)
@@ -73,6 +82,13 @@ export function RecommendationCard({ rec, compact }: { rec: Recommendation; comp
         <div className="min-w-0 flex-1">
           <h3 className="text-[15px] leading-snug font-semibold text-fg">{text.title}</h3>
           <p className="mt-1 text-sm leading-relaxed text-fg-2">{text.body}</p>
+          {source === 'user_entered_same_plan' && (
+            <p className="mt-1.5 text-[12px] text-fg-3">
+              {f.lang === 'ro'
+                ? 'Pe baza ofertei anuale introduse de tine, neverificată.'
+                : 'Based on the yearly offer you entered, not verified.'}
+            </p>
+          )}
         </div>
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
